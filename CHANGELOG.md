@@ -7,6 +7,47 @@ cut from. Every change a user can see adds a line under Unreleased.
 
 ## [Unreleased]
 
+## [barcode 0.2.0] - 2026-12-10
+
+QR codes, read by the same module and the same call as the 1D formats, and
+1D codes printed light on dark. The module grows from 70 KB (29 KB gzipped)
+to 123 KB (53 KB gzipped).
+
+### Added
+
+- QR code decoding, written from scratch after ISO/IEC 18004: versions 1
+  to 40, levels L, M, Q and H, all eight masks; numeric, alphanumeric,
+  byte, Kanji, ECI, FNC1 (GS1) and structured append; several symbols per
+  image; any rotation, perspective, blur to about 0.5 module, noise, low
+  contrast, glare, damage to the correction limit, mirrored symbols and
+  light-on-dark ones. Format `qr_code` (bit 8 of the formats mask).
+- Reed-Solomon over GF(256) with errors and erasures: a block errors alone
+  cannot correct is tried with its least confident codewords as erasures.
+- `Barcode::qr` (`QrInfo`): version, level, mask, mirrored, inverted,
+  structured append sequence, codewords corrected, and the character set
+  of each run of bytes. `barcode.js` decodes QR text by those sets with
+  `TextDecoder` (Shift JIS, ECI-named sets) and returns `qr: { version,
+  ecLevel, mask, mirrored, inverted, sequence, corrected }`; QR
+  `cornerPoints` are the symbol's corners.
+- 1D codes printed light on dark: a line that reads nothing is read again
+  with light and dark swapped.
+- Test kit: a QR encoder (every version, level, mode and mask, ECI, FNC1,
+  structured append), a scene renderer with perspective, glare and damage
+  to the correction limit; `examples/qr_rates.rs` (the QR table, also a CI
+  floor: 88% read, no wrong result), `examples/qr_debug.rs`; QR frames in
+  `examples/speed.rs`; five QR fixtures; `bench/compare.py qr-synthetic`
+  and `qr-samples` against zxing-cpp, quirc and qr-scanner.
+- Measured: 91.0% of 600 synthetic QR images with no wrong result
+  (zxing-cpp 3.2.2 87.3%, quirc 16.7%, qr-scanner 32.5%); 88.2% of
+  zxing-cpp's 136 QR sample photos (zxing-cpp 91.2%, quirc 47.1%,
+  qr-scanner 69.1%); a 1280x720 frame with one QR code in 12.8 ms as
+  WebAssembly with every format on. `crates/barcode/README.md` has the
+  tables.
+
+### Changed
+
+- `Format::ALL` and `FORMATS` gain `qr_code`; `Formats::ALL` is `0x1ff`.
+- The size budget is 130,000 bytes.
 ## [hash 0.1.0] - 2026-12-10
 
 The third module: MD5, SHA-1, SHA-224, SHA-256, SHA-384, SHA-512 and

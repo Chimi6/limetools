@@ -12,7 +12,7 @@
   WebAssembly crate depends only on the core. Test-time tools (zxing-cpp in
   `bench/compare.py`) are fine, never shipped.
 - **Measured, not assumed.** A change that claims speed, size or decode
-  rate shows the numbers (`rates`, `speed`, `bench.mjs`,
+  rate shows the numbers (`rates`, `qr_rates`, `speed`, `bench.mjs`,
   `scripts/check-wasm.sh`) before and after, in the PR and in
   `docs/STATE.md`.
 - **Docs move with code.** `CHANGELOG.md` under Unreleased for every
@@ -38,6 +38,7 @@ cargo fmt --all --check
 cargo clippy --workspace --all-targets --all-features -- -D warnings
 cargo test --workspace --all-targets
 cargo run --release -p limetools-barcode --features testkit --example rates -- --n 20 --min 95 --max-wrong 5
+cargo run --release -p limetools-barcode --features testkit --example qr_rates -- --n 20 --min 88 --max-wrong 0
 ./scripts/check-versions.sh
 ./scripts/check-wasm.sh        # needs node and the wasm32-unknown-unknown target
 ```

@@ -48,6 +48,9 @@ jobs:
       # The synthetic table of the README, at 20 images a cell; fails below
       # 95% read or above 5 wrong results (crates/barcode/README.md).
       - run: cargo run --release -p limetools-barcode --features testkit --example rates -- --n 20 --min 95 --max-wrong 5
+      # The QR table, at 20 images a condition; fails below 88% read or on
+      # any wrong result.
+      - run: cargo run --release -p limetools-barcode --features testkit --example qr_rates -- --n 20 --min 88 --max-wrong 0
 
   wasm:
     name: wasm modules (build, smoke, size budget)

@@ -372,11 +372,11 @@ fn smooth(t: f32) -> f32 {
     t * t * (3.0 - 2.0 * t)
 }
 
-type M3 = [[f32; 3]; 3];
+pub(crate) type M3 = [[f32; 3]; 3];
 
 /// The projective map from the unit square to `q` (corners in order
 /// (0,0), (1,0), (1,1), (0,1)), after Heckbert's derivation.
-fn square_to_quad(q: &[(f32, f32); 4]) -> M3 {
+pub(crate) fn square_to_quad(q: &[(f32, f32); 4]) -> M3 {
     let [(x0, y0), (x1, y1), (x2, y2), (x3, y3)] = *q;
     let sx = x0 - x1 + x2 - x3;
     let sy = y0 - y1 + y2 - y3;
@@ -398,7 +398,7 @@ fn square_to_quad(q: &[(f32, f32); 4]) -> M3 {
     ]
 }
 
-fn invert(m: M3) -> M3 {
+pub(crate) fn invert(m: M3) -> M3 {
     let [[a, b, c], [d, e, f], [g, h, i]] = m;
     let det = a * (e * i - f * h) - b * (d * i - f * g) + c * (d * h - e * g);
     let s = 1.0 / det;
@@ -421,7 +421,7 @@ fn invert(m: M3) -> M3 {
     ]
 }
 
-fn apply(m: &M3, x: f32, y: f32) -> (f32, f32) {
+pub(crate) fn apply(m: &M3, x: f32, y: f32) -> (f32, f32) {
     let w = m[2][0] * x + m[2][1] * y + m[2][2];
     (
         (m[0][0] * x + m[0][1] * y + m[0][2]) / w,

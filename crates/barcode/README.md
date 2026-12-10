@@ -1,12 +1,15 @@
 # barcode
 
-A one-dimensional barcode decoder written from scratch in Rust: EAN-13,
-EAN-8, UPC-A, UPC-E, Code 128 (with GS1-128), Code 39, ITF (Interleaved 2
-of 5, ITF-14 included) and Codabar, from 8-bit RGBA or grayscale pixels, at
-any angle, upside down, several to an image. `no_std` (with `alloc`), no
-dependencies, no `unsafe`. As WebAssembly it is 70 KB (29 KB gzipped) and
-reads a 1280x720 camera frame in 3 to 7 ms; `wasm/barcode/README.md` has
-the browser API.
+A barcode and QR code decoder written from scratch in Rust: QR codes
+(versions 1 to 40, every error correction level, numeric, alphanumeric,
+byte, Kanji and ECI segments, structured append, mirrored and light-on-dark
+symbols) and the one-dimensional EAN-13, EAN-8, UPC-A, UPC-E, Code 128
+(with GS1-128), Code 39, ITF (Interleaved 2 of 5, ITF-14 included) and
+Codabar, from 8-bit RGBA or grayscale pixels, at any angle, several to an
+image, all from one call. `no_std` (with `alloc`), no dependencies, no
+`unsafe`. As WebAssembly it is 123 KB (53 KB gzipped) and reads a 1280x720
+camera frame, 1D and QR together, in 10 to 14 ms; `wasm/barcode/README.md`
+has the browser API.
 
 ```rust
 use barcode::{Decoder, Options, Format, Formats};
@@ -15,12 +18,15 @@ let mut decoder = Decoder::new(); // keeps its buffers between frames
 let found = decoder.decode_rgba(&rgba, width, height, &Options::default());
 for code in &found {
     println!("{} {} at {:?} ({} lines)", code.format.name(), code.text, code.bbox(), code.lines);
+    if let Some(qr) = &code.qr {
+        println!("QR version {} level {} (mirrored {}, inverted {})", qr.version, qr.ec, qr.mirrored, qr.inverted);
+    }
 }
 // Only some formats, and the still-image mode:
 let options = Options { formats: [Format::Ean13, Format::UpcA].into_iter().collect(), try_harder: true };
 ```
 
-## How it reads
+## How it reads 1D codes
 
 1. **Luma.** RGBA to 8-bit luma (BT.601 weights in fixed point), once.
 2. **Where and at what angle.** The image is cut into tiles of 8 by 8
@@ -52,7 +58,9 @@ let options = Options { formats: [Format::Ean13, Format::UpcA].into_iter().colle
    widths. A line that reads nothing is read again with the threshold at
    three tenths of the contrast, which drops specks and scratches across
    wide elements. A line that runs off the picture's edge counts the edge as
-   quiet zone, so codes cropped tight still read.
+   quiet zone, so codes cropped tight still read. A line that reads nothing
+   is also read with light and dark swapped, for codes printed light on
+   dark (dark packaging, a phone screen in dark mode).
 5. **Symbols.** Every symbology tries every bar of the line, in both
    directions (upside-down codes read backwards):
    - EAN/UPC and Code 128 match each digit or symbol on its own scale (so
@@ -78,7 +86,186 @@ let options = Options { formats: [Format::Ean13, Format::UpcA].into_iter().colle
    good read: the one fewer lines agree on is dropped. Two copies of one
    code in different places stay two results.
 
-## Decode rates
+## How it reads QR codes
+
+The same luma image, then (`src/qr`):
+
+1. **A threshold per block.** Blocks of 8 by 8 pixels take their mean as
+   their level, or, when flat, half their darkest pixel raised to their
+   neighbours' level (so the inside of a large dark module stays dark); a
+   block's threshold is the mean level of the 5 by 5 blocks around it, a
+   window that follows shadows and glare. The image is cut at it for the
+   finder search, and the thresholds are kept for sampling. A block counts
+   as flat below 12 grey levels of range or three times the image's noise
+   (measured from second differences), so noise alone is not cut into
+   speckle.
+2. **Finder patterns.** Rows are scanned for five runs in the proportions
+   1:1:3:1:1, in both polarities at once (dark-light-dark for printed
+   codes, the reverse for light-on-dark ones). The test is on the distances
+   between like edges (a ring and the gap beside it, 2-4-4-2 modules),
+   which blur and print gain leave alone, as the 1D decoders do. A hit is
+   checked down its column and along either diagonal (a pattern sheared by
+   perspective passes one of them), and its centre refined.
+3. **Their outlines.** From each finder's centre, 64 rays find the ring's
+   outer edge to a fraction of a pixel (where the grey level crosses the
+   interpolated threshold); the four-fold harmonic of the radius gives the
+   corners' directions, each side is fitted as a line, and the sides are
+   intersected. The outline carries the finder's own perspective, which
+   its centre does not; a round finder (designer codes) is recognised and
+   used by its centre alone.
+4. **Which three make a symbol.** Every triple of same-polarity finders of
+   similar module size; the corner finder is the one whose own sides point
+   at the other two (the longest-side rule, which ZXing uses, picks the
+   wrong one under strong perspective). The size is read before anything
+   else: version information (versions 7 and up) straight from beside the
+   top-right and bottom-left finders in their own frames; else the dark
+   modules counted along both timing patterns, between the finders'
+   outlines (quirc's idea); else estimated from the spacing, with its
+   neighbours as fallbacks.
+5. **The map.** A homography from module coordinates to pixels, fitted by
+   weighted least squares (Hartley-normalised) to every point whose module
+   coordinates are known: three finder centres and twelve outline corners,
+   with outliers over a module dropped. A cheap test then reads the timing
+   patterns near the finders under this map, and a triple that is not a
+   symbol stops there. Alignment patterns are then searched where the map
+   puts them, nearest the finders first, each by matching its 25 modules
+   against the threshold over a 5 by 5 module window and refining to an
+   eighth of a module; each one found joins the fit, and once two are
+   found, each next one is predicted from a fit weighted to the points
+   near it, which follows a bent page. For version 7 and up with four or
+   more alignment patterns, every cell between alignment rows and columns
+   is sampled through its own locally weighted fit (zxing-cpp samples
+   large symbols by pieces too), so a curved or wrinkled symbol reads.
+6. **Sampling.** Each module's centre is sampled bilinearly and compared
+   with a threshold of the symbol's own: the midpoint of the dark and
+   light samples within two modules, so it scales with the module size and
+   follows light across the symbol. How far a sample is from it is kept as
+   the module's confidence.
+7. **Reading.** Format information from both copies (the nearest of the 32
+   BCH codes, within 3 bits), the data modules unmasked and read in
+   placement order, deinterleaved into blocks, and each block corrected by
+   Reed-Solomon over GF(256) (Berlekamp-Massey from the erasure locator,
+   Chien search, Forney). A block that errors alone cannot correct is tried
+   again with its least confident codewords as erasures, which corrects a
+   little past the error-only limit when the doubtful modules are the wrong
+   ones; the standard's misdecode reserve for the smallest symbols is kept
+   for those passes. A grid that does not read is read again transposed,
+   for mirrored symbols.
+8. **Data.** Numeric, alphanumeric, byte, Kanji, ECI, FNC1 (GS1, with `%`
+   as GS) and structured append. The module does not carry character set
+   tables: `QrInfo::chunks` says which set each run of bytes is in, by the
+   label `TextDecoder` takes (`shift_jis` for Kanji, the ECI's set, and for
+   byte segments without an ECI: UTF-8 if they are valid UTF-8, Shift JIS
+   if they look like it, else ISO-8859-1). `text` is exact for UTF-8 and
+   ISO-8859-1; the JavaScript loader decodes the other sets.
+
+## Decode rates: QR codes
+
+### Synthetic camera-like images
+
+`examples/qr_rates.rs`, 40 images a condition, seeds fixed. Each symbol
+comes from the test kit's encoder (`testkit::qr`, written from the standard
+alongside the decoder and checked against zxing-cpp and another encoder at
+test time): a random version in the condition's range, a random level, and
+random content (a URL, digits, alphanumerics, UTF-8 with and without ECI,
+Kanji, or structured append with digits and letters), drawn with 3x3
+supersampling and perspective, then blurred, lit and made noisy. An image
+counts when every symbol in it reads with the right bytes. Default options.
+
+| condition | read | wrong |
+|---|--:|--:|
+| clean, versions 1-10 | 100% | 0 |
+| large, versions 11-40 | 100% | 0 |
+| any rotation | 100% | 0 |
+| small: 1.6-2 px modules | 100% | 0 |
+| blur σ = 0.4 module | 100% | 0 |
+| blur σ = 0.6 module | 0% | 0 |
+| noise σ = 20 | 95% | 0 |
+| low contrast (40 levels) + noise 3 | 98% | 0 |
+| uneven light + glare | 95% | 0 |
+| perspective (25-40% tilt) | 82% | 0 |
+| damage to the correction limit | 100% | 0 |
+| inverted (light on dark) | 100% | 0 |
+| mirrored | 100% | 0 |
+| two symbols | 100% | 0 |
+| photo-like (all of the above, milder) | 95% | 0 |
+
+600 images, 546 read (91.0%), no wrong result; 2.6 ms an image on
+average (native). `try_harder` reads the same 546 in 7.4 ms: for QR the
+default already looks everywhere.
+
+Blur of 0.6 module is past what any of the decoders below reads: at that
+blur a checkerboard of single modules keeps under a tenth of its contrast.
+The CI job `rates` runs this table at 20 images a condition and fails
+below 88% read or on any wrong result.
+
+### Against zxing-cpp, quirc and qr-scanner
+
+`bench/compare.py qr-synthetic` and `qr-samples` run, on the same images:
+zxing-cpp 3.2.2 (Python package; fast mode with `try_rotate`,
+`try_downscale` and `try_invert` off, and its default mode with them on),
+quirc (the current master, built from a fresh clone with `cc` and a small
+driver, `bench/quirc_pgm.c`, which retries mirrored codes as quirc's own
+tools do), and qr-scanner 1.4.2 (the JavaScript reader LimeKit used before
+this, a fork of jsQR; its worker code run under node by
+`bench/qr_scanner.mjs`, in its default "original" mode and in "both",
+which also tries the inverted image). None of them is a dependency or
+shipped. Times are per image on one machine: ours native through a
+subprocess timing only the decode, zxing-cpp through Python timing only
+the call, quirc in C, qr-scanner in node (V8).
+
+The synthetic set above:
+
+| set | limetools | limetools try_harder | zxing-cpp fast | zxing-cpp default | quirc | qr-scanner | qr-scanner both |
+|---|--:|--:|--:|--:|--:|--:|--:|
+| clean, versions 1-10 (40) | 100% | 100% | 100% | 100% | 68% | 98% | 98% |
+| large, versions 11-40 (40) | 100% | 100% | 100% | 100% | 12% | 10% | 10% |
+| any rotation (40) | 100% | 100% | 100% | 100% | 32% | 68% | 68% |
+| small: 1.6-2 px modules (40) | 100% | 100% | 95% | 95% | 2% | 48% | 48% |
+| blur σ = 0.4 module (40) | 100% | 100% | 100% | 100% | 5% | 55% | 55% |
+| blur σ = 0.6 module (40) | 0% | 0% | 0% | 0% | 0% | 0% | 0% |
+| noise σ = 20 (40) | 95% | 95% | 100% | 100% | 18% | 5% | 5% |
+| low contrast (40 levels) + noise 3 (40) | 98% | 98% | 98% | 98% | 25% | 0% | 0% |
+| uneven light + glare (40) | 95% | 95% | 92% | 92% | 8% | 78% | 78% |
+| perspective (25-40% tilt) (40) | 82% | 82% | 45% | 45% | 5% | 5% | 5% |
+| damage to the correction limit (40) | 100% | 100% | 100% | 100% | 5% | 40% | 40% |
+| inverted (light on dark) (40) | 100% | 100% | 0% | 98% | 0% | 0% | 95% |
+| mirrored (40) | 100% | 100% | 95% | 95% | 38% | 72% | 72% |
+| two symbols (40) | 100% | 100% | 100% | 100% | 15% | 0% | 0% |
+| photo-like (all of the above, milder) (40) | 95% | 95% | 88% | 88% | 18% | 10% | 10% |
+| **all** | **91.0%** | **91.0%** | **80.8%** | **87.3%** | **16.7%** | **32.5%** | **38.8%** |
+| wrong results | 0 | 0 | 0 | 0 | 18 | 0 | 0 |
+| median time per image | 1.87 ms | 5.04 ms | 0.13 ms | 0.19 ms | 0.59 ms | 4.36 ms | 6.46 ms |
+
+zxing-cpp's own QR sample photographs (136 images in `test/samples/qrcode-1`
+to `-4`, Apache-2.0, fetched at test time and never committed; expected
+texts from each image's `.txt` or `.toml`; files marked `!` are ones
+zxing-cpp's own tests expect to fail):
+
+| set | limetools | limetools try_harder | zxing-cpp fast | zxing-cpp default | quirc | qr-scanner | qr-scanner both |
+|---|--:|--:|--:|--:|--:|--:|--:|
+| qrcode-1 (23) | 96% | 96% | 100% | 100% | 57% | 57% | 57% |
+| qrcode-2 (37) | 78% | 78% | 86% | 92% | 46% | 49% | 51% |
+| qrcode-3 (52) | 100% | 100% | 100% | 100% | 44% | 92% | 92% |
+| qrcode-4 (24) | 71% | 71% | 62% | 62% | 46% | 62% | 62% |
+| **all** | **88.2%** | **88.2%** | **89.7%** | **91.2%** | **47.1%** | **69.1%** | **69.9%** |
+| wrong results | 0 | 0 | 0 | 0 | 1 | 10 | 10 |
+| median time per image | 1.48 ms | 4.45 ms | 0.12 ms | 0.14 ms | 0.76 ms | 2.99 ms | 3.56 ms |
+
+What zxing-cpp reads and this does not (6 images): two QR Model 1 symbols
+(`qr-model-1`, `#940`: the 1990s format, not supported here); one under
+extreme perspective whose far finders are too squashed to outline
+(`30a`); a version 34 symbol on a curved page whose finders disagree with
+any single map by a module (`high-res-1`); a tiny symbol whose finders are
+4 pixels across (`33`); and a version 1 symbol with no quiet zone and
+heavy ink (`#1086`). What this reads and zxing-cpp does not: two of the
+wrinkled-paper photos that zxing-cpp's own tests expect to fail. qr-scanner's
+10 wrong results are texts decoded in the wrong character set.
+quirc's low rate on the synthetic set is mostly its global-ish threshold
+on small images with a grey surround, and it has no structured append or
+inverted symbols.
+
+## Decode rates: 1D codes
 
 ### Synthetic camera-like images
 
@@ -101,11 +288,13 @@ live-camera mode).
 | uneven light (80% falloff) | 100% | 100% | 100% | 100% | 100% | 100% | 100% | 100% | 100% |
 | perspective (35%) | 100% | 100% | 100% | 100% | 100% | 100% | 100% | 100% | 100% |
 | print gain (+0.35 module) | 100% | 100% | 100% | 100% | 100% | 100% | 100% | 100% | 100% |
-| photo-like (all of the above, milder) | 98% | 100% | 100% | 100% | 100% | 100% | 100% | 100% | 100% |
+| inverted (light on dark) | 100% | 100% | 100% | 100% | 100% | 100% | 100% | 100% | 100% |
+| photo-like (all of the above, milder) | 100% | 100% | 100% | 98% | 100% | 100% | 100% | 100% | 100% |
 
-3,520 images, 3,458 read (98.2%), 5 wrong results reported (all at blur of
+3,840 images, 3,778 read (98.4%), 5 wrong results reported (all at blur of
 half a module or more, where an 8 printed blurred reads as a 2 on every
-line). With `try_harder`: 98.5%, 6 wrong.
+line). The QR pass runs on these images too (default options read every
+format) and reported nothing on any of them.
 
 Blur of 0.6 module is the limit: at that blur a run of one-module bars and
 spaces keeps under a tenth of its contrast (a Gaussian of σ attenuates a
@@ -126,7 +315,7 @@ on. Times are per image on the same machine (ours native Rust through a
 subprocess that times only the decode; zxing-cpp's through its Python
 binding timing only the call).
 
-The synthetic set above (3,520 images):
+The synthetic set above (3,840 images; every format on, QR included):
 
 | condition | limetools | limetools try_harder | zxing-cpp fast | zxing-cpp default |
 |---|--:|--:|--:|--:|
@@ -140,10 +329,11 @@ The synthetic set above (3,520 images):
 | uneven light (80% falloff) | 100% | 100% | 92% | 92% |
 | perspective (35%) | 100% | 100% | 61% | 61% |
 | print gain (+0.35 module) | 100% | 100% | 58% | 59% |
-| photo-like (all of the above, milder) | 100% | 100% | 24% | 46% |
-| **all** | **98.2%** | **98.5%** | **53.0%** | **58.7%** |
-| wrong results | 5 | 6 | 28 | 57 |
-| median time per image | 1.26 ms | 6.94 ms | 0.40 ms | 0.98 ms |
+| inverted (light on dark) | 100% | 100% | 0% | 0% |
+| photo-like (all of the above, milder) | 100% | 100% | 18% | 36% |
+| **all** | **98.4%** | **98.6%** | **48.1%** | **53.0%** |
+| wrong results | 5 | 6 | 28 | 58 |
+| median time per image | 2.35 ms | 7.68 ms | 0.40 ms | 0.99 ms |
 
 This set was built while developing this decoder, so read it as a measure
 of the conditions, not a neutral contest: the real photographs below are
@@ -173,6 +363,9 @@ add-ons are not read yet):
 | wrong results | 0 | 0 | 0 | 1 |
 | median time per image | 0.94 ms | 5.04 ms | 0.20 ms | 0.37 ms |
 
+(Measured again for 0.2.0 with the QR pass on: the same rates and no wrong
+result, median 1.15 ms an image against 0.94.)
+
 What zxing-cpp reads and this does not: three ITF test images that are 4
 and 13 pixels tall, or hold a 4-digit code (ITF needs two agreeing lines
 here and at least 6 digits, against misreads of partial ITF codes), a
@@ -194,41 +387,60 @@ modes, and the WebAssembly smoke test reads them through the module.
 
 ## Speed
 
-1280x720 frames (`examples/speed.rs`: cluttered scenes with one code at a
-random angle and distance, no code, or four codes), mean of 20 frames, best
-of three runs each, on a desktop x86_64 with other work running. Times
-include RGBA to luma.
+1280x720 frames (`examples/speed.rs`: cluttered scenes with one 1D code at
+a random angle and distance, no code, four 1D codes, one QR code (versions
+1 to 10), or a QR code and a 1D code), mean of 20 frames, best of three
+runs each, on a desktop x86_64 with other work running. Times include RGBA
+to luma, and every format is on: each frame is read for 1D codes and QR
+codes in one call.
 
-| frame | options | native (ms) | WebAssembly in node 22 (ms) | codes read |
+| frame | options | native (ms) | WebAssembly in node 26 (ms) | codes read |
 |---|---|--:|--:|--:|
-| one code | default | 2.9 | 3.4 | 19/20 |
-| one code | try_harder | 20.4 | 25.0 | 20/20 |
-| no code | default | 4.2 | 5.9 | 0 |
-| no code | try_harder | 19.0 | 23.8 | 0 |
-| four codes | default | 4.9 | 6.8 | 79/80 |
-| four codes | try_harder | 22.1 | 28.3 | 79/80 |
+| one code | default | 8.7 | 10.2 | 19/20 |
+| one code | try_harder | 38.2 | 49.9 | 20/20 |
+| no code | default | 9.2 | 12.3 | 0/0 |
+| no code | try_harder | 35.8 | 49.2 | 0/0 |
+| four codes | default | 11.8 | 14.4 | 80/80 |
+| four codes | try_harder | 40.9 | 56.5 | 79/80 |
+| one QR code | default | 10.1 | 12.8 | 20/20 |
+| one QR code | try_harder | 36.8 | 49.4 | 20/20 |
+| QR and 1D code | default | 8.0 | 9.9 | 40/40 |
+| QR and 1D code | try_harder | 35.2 | 47.2 | 40/40 |
 
-The target was 30 ms a frame in the browser; the default mode takes 3 to
-7. A frame with no code costs more than one with a code because every
-candidate region (shelf edges, text, texture) is read before giving up.
+The target was under 15 ms for a 1280x720 frame with one QR code in
+WebAssembly; the default mode takes 13 with every format on. Asking for
+fewer formats skips work: QR alone, 6 to 7 ms a frame; the 1D formats
+alone, 3.4 ms for one code and 6.4 for four, as in 0.1.0 (the light-on-dark
+reading of lines that read nothing costs little). A frame with no code costs about as much as one with a
+code because every candidate (shelf edges, text, texture, finder-like
+specks) is examined before giving up. zxing-cpp is several times faster
+per image natively; qr-scanner, which LimeKit used, takes 3 to 5 ms per
+small image for QR alone and reads a third as many of the synthetic set.
 
-## Limits (0.1.0)
+## Limits (0.2.0)
 
-- No EAN-2/EAN-5 add-ons, Code 93, GS1 DataBar, or 2D codes yet; Code 39
-  Full ASCII and check characters are not applied (the raw text is
-  returned).
+- No Micro QR, rMQR, QR Model 1, Data Matrix, Aztec or PDF417; no
+  EAN-2/EAN-5 add-ons, Code 93 or GS1 DataBar. Code 39 Full ASCII and
+  check characters are not applied (the raw text is returned).
+- Structured append is reported per symbol (`QrInfo::sequence`); joining
+  the parts is left to the caller.
+- QR text in character sets other than UTF-8 and ISO-8859-1 (Shift JIS,
+  ECI-named sets) is returned as bytes with the set's label; `text` holds
+  them as ISO-8859-1 until a host decodes them (`barcode.js` does).
 - ITF needs at least 6 digits and two agreeing scan lines.
-- Blur past about 0.6 module of standard deviation, and codes on strongly
-  curved surfaces, read poorly.
-- Light bars on a dark background (inverted codes) are not tried.
+- Blur past about 0.6 module of standard deviation reads poorly in every
+  format; codes on strongly curved surfaces read poorly in 1D, and in QR
+  below version 7 (no alignment patterns to follow the curve).
 
 ## Testing
 
 ```
 cargo test -p limetools-barcode                    # unit, synthetic round trips, fixtures
-cargo run --release -p limetools-barcode --features testkit --example rates     # the table above
+cargo run --release -p limetools-barcode --features testkit --example rates     # the 1D table
+cargo run --release -p limetools-barcode --features testkit --example qr_rates  # the QR table
 cargo run --release -p limetools-barcode --features testkit --example speed     # the speed table
 cargo run --release -p limetools-barcode --features testkit --example fixtures  # rewrite tests/fixtures
+cargo run --release -p limetools-barcode --features testkit --example qr_debug -- FILE.pgm  # the QR detector's view
 ```
 
 The `testkit` feature (never in the shipped module) holds an encoder for
@@ -236,7 +448,13 @@ every format and the scene renderer. The encoder shares the decoder's
 symbol tables, so on its own it could not catch a wrong table entry;
 `bench/compare.py` decodes its images with zxing-cpp too, which is the
 independent check: zxing-cpp read 310 of the 320 clean images, at least
-34 of 40 of every format.
+34 of 40 of every format. The QR encoder is checked the same way (zxing-cpp
+reads every clean synthetic QR image, all versions and levels), and the
+other way round: LimeKit's tests read symbols from qrcode-generator, an
+independent encoder, through the built module. `tests/qr.rs` covers every
+version and level, the modes, damage to the correction limit, mirrored and
+inverted symbols, two symbols in one image, and hostile input (noise,
+symbols cut by the edge, random grids, which must never panic or read).
 
 ## Credits
 
@@ -259,6 +477,33 @@ and none of their code is used:
   the symbol tables, which are facts of the symbologies.
 - Heckbert's 1989 derivation of the square-to-quadrilateral projective map,
   used by the test kit's renderer for perspective.
+
+For QR codes:
+
+- **ISO/IEC 18004** for the symbol: its tables (error correction blocks,
+  alignment positions, the BCH codes of format and version information,
+  masks, modes) are facts of the symbology, written out here.
+- **ZXing / zxing-cpp** (Apache-2.0): finder patterns found by
+  1:1:3:1:1 runs checked across, the hybrid binarizer's block thresholds,
+  format information decoded as the nearest valid code, mirrored symbols
+  read transposed; zxing-cpp's sampling of large symbols piece by piece
+  and its finder outlines.
+- **quirc** (ISC): measuring each finder's outline rather than its centre,
+  and counting the timing patterns for the symbol's size.
+- **BoofCV** (Apache-2.0): finder patterns as quadrilaterals and a
+  homography fitted to every known point of the symbol.
+- **ZBar** (LGPL-2.1, its QR decoder by Timothy Terriberry): Reed-Solomon
+  decoding with erasures.
+- **jsQR** (Apache-2.0) and **qr-scanner** (MIT): trying both polarities;
+  qr-scanner is what LimeKit used before this.
+
+What it does differently: both polarities in one row scan; finder tests on
+like-edge distances; the corner finder chosen by its own sides; the size
+read from version information or timing patterns before any sampling; a
+cheap timing test that turns away false triples before the costly steps;
+every known point in one fit plus locally weighted fits that follow a
+curved page; a per-symbol threshold with a confidence per module; and
+erasure decoding from those confidences.
 
 What this decoder does differently from those: it locates first and reads
 along each code's own angle (any rotation at no extra cost, where ZXing

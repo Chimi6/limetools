@@ -2,12 +2,14 @@
 //!
 //! cargo run --release -p limetools-barcode --features testkit --example speed [-- --write DIR]
 //!
-//! Three kinds of frame, 20 of each: one code at a random angle and
-//! distance in a cluttered scene; the same with no code; and four codes.
+//! Five kinds of frame, 20 of each: one 1D code at a random angle and
+//! distance in a cluttered scene; the same with no code; four 1D codes;
+//! one QR code (versions 1 to 10); a QR code and a 1D code together.
 //! Prints the mean and worst time of `Decoder::decode_rgba` (RGBA to luma
 //! included) by default and with try_harder. `--write DIR` saves the frames
 //! as PGM for `wasm/barcode/bench.mjs`, which times the module on them.
 
+use barcode::testkit::qr::{self, Level, QrPlacement};
 use barcode::testkit::{Placement, Rng, Scene, encode};
 use barcode::{Decoder, Format, Options};
 use std::time::Instant;
@@ -15,8 +17,27 @@ use std::time::Instant;
 const W: usize = 1280;
 const H: usize = 720;
 
-fn frame(rng: &mut Rng, codes: usize) -> Scene {
+fn frame(rng: &mut Rng, codes: usize, qr_codes: usize) -> Scene {
     let mut s = Scene::cluttered(W, H, rng);
+    for k in 0..qr_codes {
+        let v = 1 + rng.below(10);
+        let text = format!("https://limekit.example/{v}/{}", rng.below(100000));
+        let sym = qr::encode_text(text.as_bytes(), Level::M, v, None).unwrap();
+        let module = rng.range(3.0, 6.0).min(500.0 / sym.n as f32);
+        qr::draw(
+            &mut s,
+            &sym,
+            &QrPlacement {
+                cx: W as f32 * if codes > 0 { 0.3 } else { rng.range(0.4, 0.6) },
+                cy: H as f32 * rng.range(0.4, 0.6),
+                module,
+                angle: rng.range(0.0, std::f32::consts::TAU),
+                yaw: rng.range(0.0, 0.2),
+                ..QrPlacement::default()
+            },
+        );
+        let _ = k;
+    }
     let samples = [
         (Format::Ean13, "590123412345"),
         (Format::Code128, "LIMEKIT-0042"),
@@ -30,7 +51,9 @@ fn frame(rng: &mut Rng, codes: usize) -> Scene {
             samples[k]
         };
         let widths = encode(f, t, 2.5).unwrap();
-        let (cx, cy) = if codes == 1 {
+        let (cx, cy) = if codes == 1 && qr_codes > 0 {
+            (W as f32 * 0.72, H as f32 * rng.range(0.35, 0.65))
+        } else if codes == 1 {
             (
                 W as f32 * rng.range(0.35, 0.65),
                 H as f32 * rng.range(0.35, 0.65),
@@ -77,11 +100,18 @@ fn main() {
     let mut decoder = Decoder::new();
     println!("| frame (1280x720) | options | mean ms | worst ms | codes read |");
     println!("|---|---|--:|--:|--:|");
-    for (name, codes) in [("one code", 1usize), ("no code", 0), ("four codes", 4)] {
+    for (name, codes, qr_codes) in [
+        ("one code", 1usize, 0usize),
+        ("no code", 0, 0),
+        ("four codes", 4, 0),
+        ("one QR code", 0, 1),
+        ("QR and 1D code", 1, 1),
+    ] {
         let frames: Vec<Vec<u8>> = (0..20)
             .map(|k| {
-                let mut rng = Rng::new(7000 + k as u64 + 100 * codes as u64);
-                let s = frame(&mut rng, codes);
+                let mut rng =
+                    Rng::new(7000 + k as u64 + 100 * codes as u64 + 1000 * qr_codes as u64);
+                let s = frame(&mut rng, codes, qr_codes);
                 if let Some(dir) = &write {
                     std::fs::write(
                         format!("{dir}/{}-{k:02}.pgm", name.replace(' ', "-")),
@@ -118,7 +148,7 @@ fn main() {
                 total / frames.len() as f64,
                 worst,
                 read,
-                codes * frames.len()
+                (codes + qr_codes) * frames.len()
             );
         }
     }

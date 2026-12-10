@@ -25,6 +25,22 @@ pub fn clamp(x: f32, lo: f32, hi: f32) -> f32 {
     x.min(hi).max(lo)
 }
 
+/// Sorts a short slice by a key, smallest first (insertion sort: a few
+/// dozen bytes of code where the library's sort is a few kilobytes per
+/// type, which in this module counts; the slices it sorts are short).
+pub fn sort_small<T: Copy>(v: &mut [T], key: impl Fn(&T) -> f32) {
+    for i in 1..v.len() {
+        let x = v[i];
+        let k = key(&x);
+        let mut j = i;
+        while j > 0 && key(&v[j - 1]) > k {
+            v[j] = v[j - 1];
+            j -= 1;
+        }
+        v[j] = x;
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

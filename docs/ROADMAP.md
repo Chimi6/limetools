@@ -17,6 +17,10 @@ matters to a browser tool: speed, size, robustness.
   with frame-difference optimisation and temporal stability. For LimeKit's
   Video to GIF and GIF Maker (off FFmpeg); palette-exact GIFs for Pixel
   Studio later.
+- **barcode 0.2.0**: QR decoding in the same module and call (versions 1
+  to 40, all levels and modes, mirrored and inverted), and inverted 1D
+  codes. Joined `barcode` rather than its own module: measured smaller
+  (53 KB gzipped against 64 for two modules) and one pass per frame.
 
 - **hash 0.1.0**: MD5, SHA-1, SHA-224/256, SHA-384/512 and CRC-32,
   streaming and several in one pass. For LimeKit's Hash Generator.
@@ -25,17 +29,15 @@ matters to a browser tool: speed, size, robustness.
 
 ## Next
 
-1. **qr**: QR code decoding (finder patterns, perspective sampling,
-   Reed-Solomon over GF(256), all versions and masks, numeric, alphanumeric,
-   byte, Kanji and ECI modes). LimeKit has a working JavaScript fallback, so
-   the bar is to be smaller and faster than it with a better read rate on
-   blurred and tilted phone photos; then Micro QR. It may join `barcode` as
-   a second entry point or stay its own module; decided by size.
-2. **barcode encoder** (a `barcode` 0.2): writing the same 1D formats (and
-   QR once `qr` exists) to SVG paths and RGBA, with check digits, GS1-128
+1. **Micro QR and rMQR** in `barcode`: one finder (Micro QR) or a finder
+   and a sub-finder (rMQR), their own format information and tables; the
+   QR reader's Reed-Solomon, data parsing and sampling carry over. Then
+   QR Model 1 if real photos still carry it.
+2. **barcode encoder** (a later `barcode` release): writing the same 1D
+   formats and QR to SVG paths and RGBA, with check digits, GS1-128
    with FNC1, and quiet zones. The test kit's encoder is the start; the
    module must emit print-exact module widths.
-3. **barcode 0.2 decoder work**: EAN-2/EAN-5 add-ons; Code 93; GS1 DataBar;
+3. **more barcode decoder work**: EAN-2/EAN-5 add-ons; Code 93; GS1 DataBar;
    Code 39 Full ASCII and its optional check character as options; ITF-14
    bearer bars; a deblurring pass for codes past σ ≈ 0.6 module of blur (the
    present limit, see the crate README); a SIMD build if the locator becomes

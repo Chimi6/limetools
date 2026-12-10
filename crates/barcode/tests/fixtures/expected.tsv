@@ -11,3 +11,10 @@ multi-three.pgm	ean_13	5901234123457
 multi-three.pgm	code_128	BOX-0042
 multi-three.pgm	itf	00123456
 none-clutter.pgm
+qr-tilted.pgm	qr_code	https://limekit.app/tools/qr?x=42	68747470733a2f2f6c696d656b69742e6170702f746f6f6c732f71723f783d3432
+qr-inverted.pgm	qr_code	LIGHT ON DARK 2026	4c49474854204f4e204441524b2032303236
+qr-mirrored.pgm	qr_code	mirror, mirror	6d6972726f722c206d6972726f72
+qr-kanji-eci.pgm	qr_code	点数 Grüße	935f9094204772c3bcc39f65
+qr-two-and-ean.pgm	qr_code	LEFT	4c454654
+qr-two-and-ean.pgm	qr_code	https://example.com/right	68747470733a2f2f6578616d706c652e636f6d2f7269676874
+qr-two-and-ean.pgm	ean_13	5901234123457
