@@ -15,7 +15,6 @@ pub enum Ec {
 }
 
 impl Ec {
-    #[cfg(any(test, feature = "testkit"))]
     pub const ALL: [Ec; 4] = [Ec::L, Ec::M, Ec::Q, Ec::H];
 
     pub fn letter(self) -> char {
@@ -96,7 +95,7 @@ pub struct Layout {
 }
 
 impl Layout {
-    #[cfg(any(test, feature = "testkit"))]
+    #[cfg(any(test, feature = "testkit", feature = "encode"))]
     pub fn data_codewords(&self) -> usize {
         self.total - self.blocks * self.ec
     }

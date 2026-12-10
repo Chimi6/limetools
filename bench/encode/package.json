@@ -1,0 +1,12 @@
+{
+  "name": "limetools-encode-bench",
+  "private": true,
+  "description": "Test-time comparison of the barcode encoder with qrcode-generator, Nayuki's QR Code generator and qr-code-styling (never shipped).",
+  "type": "module",
+  "devDependencies": {
+    "esbuild": "0.28.2",
+    "nayuki-qr-code-generator": "1.8.0",
+    "qr-code-styling": "1.9.2",
+    "qrcode-generator": "2.0.4"
+  }
+}
