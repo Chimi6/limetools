@@ -1,0 +1,91 @@
+//! limetools `pdf`: editing PDF files. Opening (damaged files, object and
+//! cross-reference streams, incremental updates, encryption), page
+//! operations (copy across documents, reorder, rotate, delete, insert,
+//! boxes), drawing (text in the standard 14 fonts or embedded TrueType and
+//! OpenType subsets, JPEG and PNG images, shapes and SVG paths with
+//! opacity and blend modes), metadata (Info and XMP), and saving as a
+//! compact full rewrite with object streams, optionally encrypted with
+//! AES-256.
+//!
+//! The object layer is Sublime's (`sublime::io::pdf`), pinned by tag: see
+//! `cos` for what is shared and what is here until Sublime exposes it.
+//!
+//! ```
+//! use pdf::{Document, SaveOptions, StandardFont, Color};
+//! let mut doc = Document::new();
+//! let page = doc.insert_page(0, 200.0, 100.0);
+//! let font = doc.standard_font(StandardFont::Helvetica);
+//! doc.draw_text(page, "Hello", font, 24.0, 20.0, 40.0, 0.0, Color::BLACK, 1.0).unwrap();
+//! let bytes = doc.save(&SaveOptions::default()).unwrap();
+//! let again = Document::open(bytes, "").unwrap();
+//! assert_eq!(again.page_count(), 1);
+//! ```
+
+pub mod cos;
+pub mod crypt;
+mod doc;
+mod draw;
+mod font;
+mod image;
+mod save;
+mod svg;
+
+pub use crypt::{Permissions, Security};
+pub use doc::{Data, Document, PageInfo, Stream, decode_text, encode_text, normalize_rotation};
+pub use draw::{Blend, Color, Paint};
+pub use font::{FontId, StandardFont};
+pub use image::ImageId;
+pub use save::{Encryption, SaveOptions};
+pub use svg::{Segment, parse as parse_svg_path};
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Error {
+    /// The bytes are not a PDF.
+    NotPdf,
+    /// The file is encrypted and the password does not open it.
+    Password,
+    /// Something this module does not handle.
+    Unsupported(String),
+    /// The file is damaged past repair.
+    Damaged(String),
+    /// No page with this index.
+    NoPage(usize),
+    NoFont,
+    NoImage,
+    Font(String),
+    Image(String),
+}
+
+impl std::fmt::Display for Error {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Error::NotPdf => f.write_str("not a PDF"),
+            Error::Password => f.write_str("the password does not open this PDF"),
+            Error::Unsupported(what) => write!(f, "{what} is not supported"),
+            Error::Damaged(what) => write!(f, "the PDF is damaged ({what})"),
+            Error::NoPage(i) => write!(f, "there is no page {}", i + 1),
+            Error::NoFont => f.write_str("no such font"),
+            Error::NoImage => f.write_str("no such image"),
+            Error::Font(what) => write!(f, "font: {what}"),
+            Error::Image(what) => write!(f, "image: {what}"),
+        }
+    }
+}
+
+impl std::error::Error for Error {}
+
+impl Error {
+    /// A short machine-readable kind, for the JavaScript side.
+    pub fn kind(&self) -> &'static str {
+        match self {
+            Error::NotPdf => "not-pdf",
+            Error::Password => "password",
+            Error::Unsupported(_) => "unsupported",
+            Error::Damaged(_) => "damaged",
+            Error::NoPage(_) => "no-page",
+            Error::NoFont | Error::NoImage => "bad-handle",
+            Error::Font(_) => "font",
+            Error::Image(_) => "image",
+        }
+    }
+}

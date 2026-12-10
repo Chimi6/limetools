@@ -1,0 +1,20 @@
+[package]
+name = "limetools-pdf-wasm"
+version = "0.1.0"
+description = "The pdf module as a dependency-free WebAssembly module"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish = false
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+pdf = { package = "limetools-pdf", path = "../../crates/pdf" }
+
+[lints.rust]
+# The export layer is the one place with `unsafe`: turning the host's
+# pointer and length into a slice. Each block says why it holds.
+unsafe_code = "allow"

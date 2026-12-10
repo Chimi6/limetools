@@ -54,3 +54,23 @@ version = "0.1.0"
 dependencies = [
  "limetools-matte",
 ]
+
+[[package]]
+name = "limetools-pdf"
+version = "0.1.0"
+dependencies = [
+ "limetools-hash",
+ "sublime",
+]
+
+[[package]]
+name = "limetools-pdf-wasm"
+version = "0.1.0"
+dependencies = [
+ "limetools-pdf",
+]
+
+[[package]]
+name = "sublime"
+version = "1.1.4"
+source = "git+https://github.com/Chimi6/Sublime?tag=v1.1.4#d86cec6027668b1d2f566c1832065bd7b2dc8363"

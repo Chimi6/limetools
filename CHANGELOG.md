@@ -7,6 +7,42 @@ cut from. Every change a user can see adds a line under Unreleased.
 
 ## [Unreleased]
 
+## [pdf 0.1.0] - 2026-12-10
+
+PDF editing in the browser, to replace pdf-lib in LimeKit's PDF tools: a
+450 KB WebAssembly module (159 KB with brotli) with a dependency-free
+JavaScript loader, built on Sublime's PDF object model.
+
+### Added
+
+- Opening PDFs: cross-reference tables and streams through every
+  incremental update, object streams, hybrid files; damaged files repaired
+  by scanning (wrong offsets, truncated tables, missing headers, a catalog
+  in the trailer, stray tokens); objects parsed only when used.
+- Encrypted files opened with the user or owner password: RC4 40 to 128
+  bits, AES-128, AES-256 (revisions 2 to 6), crypt filters.
+- Page operations: copy pages between documents (shared fonts, images and
+  forms copied once), reorder, duplicate, move, delete, insert blank pages,
+  rotation, media and crop boxes.
+- Drawing: text in the 14 standard fonts or in an embedded TrueType or
+  CID-keyed OpenType font subset to the glyphs used (any Unicode, with a
+  ToUnicode map), JPEG and PNG images (alpha as a soft mask), rectangles,
+  ellipses, lines, SVG paths (every command), fill and stroke opacity,
+  blend modes; pdf-lib's placement and rotation model.
+- Metadata: the information dictionary read and written (text and dates),
+  XMP read, replaced and removed.
+- Saving: a full rewrite of what is reachable (removed pages, replaced
+  metadata and garbage dropped), renumbered and deterministic, with object
+  streams and a cross-reference stream (or a classic table), unfiltered
+  streams deflated; optional AES-256 encryption with permissions.
+- `pdf.js`: `PdfModule.load`, `open`, `openBlob` (streams a File into the
+  module), `create`; `PdfDocument` with the operations above, `save` and
+  `saveBlob`; `PdfError` codes; `permissionBits`, `pdfDate`,
+  `parsePdfDate`.
+- Tests: crypto vectors, a corpus of 1,679 pdf.js and qpdf test files
+  fetched at test time (`scripts/pdf-corpus.sh`) checked for round trips
+  and with qpdf and poppler (`bench/pdf/check.py`, a CI job); benchmarks
+  against pdf-lib in node and Firefox (`bench/pdf`).
 ## [matte 0.1.0] - 2026-12-10
 
 A module for background removal. A neural-network runtime written
