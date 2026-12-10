@@ -5,6 +5,33 @@ Update this file in the same commit as the change it describes.
 
 ## Now
 
+- 2026-12-10: **barcode 0.2.0: QR codes in the barcode module**, and 1D
+  codes printed light on dark. One `decode` call reads 1D and QR; LimeKit
+  drops qr-scanner for it.
+  - Decision: QR joined `barcode` rather than a `qr` module. Measured: the
+    merged module is 123,566 bytes (52,874 gzipped); the same code with
+    the 1D pass cut out is 80,115 (34,993), so two modules would be 64 KB
+    gzipped, two calls and two grey conversions per frame, against 53 KB
+    and one of each.
+  - Method (`crates/barcode/src/qr`): block thresholds kept for sampling;
+    finder runs in both polarities tested on like-edge distances, checked
+    across, outlined by 64 rays and four fitted sides; the corner finder
+    chosen by its own sides; the size from version information read in
+    the finders' frames, else counted timing patterns; a least-squares
+    homography over every known point, a cheap timing test against false
+    triples, alignment patterns found nearest-first with local fits, and
+    per-cell sampling for large symbols; a per-symbol threshold with
+    confidences; Reed-Solomon with erasures; mirrored by transposing.
+  - Measured: synthetic QR set 91.0% of 600 with no wrong result
+    (zxing-cpp 3.2.2 default 87.3%, quirc 16.7%, qr-scanner 1.4.2 32.5%);
+    zxing-cpp's 136 QR sample photos 88.2% (zxing-cpp 91.2%, quirc 47.1%,
+    qr-scanner 69.1% with 10 wrong); 1D synthetic 98.4% of 3,840 (new
+    inverted condition 100%), samples unchanged at 94.7%. 1280x720 frame
+    with one QR code, every format on: 12.8 ms as WebAssembly in node,
+    10.1 native; QR alone 6 to 7 ms.
+  - Known gaps: no Micro QR, rMQR or QR Model 1; blur past 0.6 module (no
+    decoder compared reads it); QR below version 7 on curved surfaces;
+    extreme perspective where the far finders cannot be outlined.
 - 2026-12-10: **hash 0.1.0** (`crates/hash`, `wasm/hash`). MD5, SHA-1,
   SHA-224, SHA-256, SHA-384, SHA-512 and CRC-32 written from scratch for
   LimeKit's Hash Generator: streaming, several algorithms in one pass
@@ -79,5 +106,5 @@ Update this file in the same commit as the change it describes.
 
 ## Next
 
-See `docs/ROADMAP.md`: `qr`, then a barcode encoder, then the Pixel Studio
+See `docs/ROADMAP.md`: Micro QR, then a barcode encoder, then the Pixel Studio
 modules (upscalers, RotSprite).

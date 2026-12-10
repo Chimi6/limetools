@@ -127,6 +127,11 @@ pub fn decode(g: &Grid, w: &mut Work) -> Option<Symbol> {
     let corrected = correct_blocks(&layout, w)?;
     let dialect = Dialect::qr(version);
     let payload = data::parse(&w.data, w.data.len() * 8, &dialect)?;
+    // A symbol with nothing in it is a random grid that happened to pass:
+    // no encoder writes one.
+    if payload.bytes.is_empty() {
+        return None;
+    }
     Some(Symbol {
         payload,
         version,
