@@ -1,0 +1,22 @@
+[package]
+name = "limetools-hash-wasm"
+version = "0.1.0"
+description = "The hash module as a dependency-free WebAssembly module"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish = false
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+# Only the WebAssembly build has anything in it (src/lib.rs).
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+hash = { package = "limetools-hash", path = "../../crates/hash" }
+
+[lints.rust]
+# The export layer is the one place with `unsafe`: `#[unsafe(no_mangle)]`
+# on the exports, `Sync` for the one-thread state, and the allocator in
+# src/heap.rs. Each block says why it holds.
+unsafe_code = "allow"

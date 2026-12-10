@@ -1,0 +1,53 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>limetools hash</title>
+<style>
+  body { font: 15px/1.5 system-ui, sans-serif; max-width: 52rem; margin: 2rem auto; padding: 0 1rem; color: #1a2a1a; }
+  code, .digest { font-family: ui-monospace, monospace; word-break: break-all; }
+  .row { margin: .5rem 0; } .row b { display: inline-block; width: 5rem; }
+  .ok { color: #176b2c; font-weight: bold; } .bad { color: #a11; font-weight: bold; }
+  input[type=text] { width: 100%; font: inherit; font-family: ui-monospace, monospace; }
+</style>
+<h1>limetools hash</h1>
+<p>Pick a file: it is hashed in this page with <code>hash.wasm</code>, streamed, every algorithm in one pass. Nothing is uploaded.</p>
+<p><input type="file" id="file"> <span id="status"></span></p>
+<p><input type="text" id="expected" placeholder="Paste an expected checksum (hex) to verify"></p>
+<div id="out"></div>
+<script type="module">
+  import { load, hex, ALGORITHMS } from "./hash.js";
+  const hash = await load(new URL("./hash.wasm", import.meta.url));
+  const out = document.getElementById("out");
+  const status = document.getElementById("status");
+  const expected = document.getElementById("expected");
+  let digests = {};
+  const render = () => {
+    const want = expected.value.trim().toLowerCase();
+    out.replaceChildren(...ALGORITHMS.filter((a) => digests[a]).map((a) => {
+      const row = document.createElement("div");
+      row.className = "row";
+      const mark = want && want.length === digests[a].length ? (want === digests[a] ? " <span class=ok>match</span>" : " <span class=bad>no match</span>") : "";
+      row.innerHTML = `<b>${a}</b> <span class=digest>${digests[a]}</span>${mark}`;
+      return row;
+    }));
+  };
+  expected.oninput = render;
+  document.getElementById("file").onchange = async (e) => {
+    const file = e.target.files[0];
+    if (!file) return;
+    const t0 = performance.now();
+    const h = hash.create(ALGORITHMS);
+    const reader = file.stream().getReader();
+    let done = 0;
+    for (let r; !(r = await reader.read()).done; ) {
+      h.update(r.value);
+      done += r.value.length;
+      status.textContent = `${Math.round((done / file.size) * 100)}%`;
+    }
+    digests = Object.fromEntries(Object.entries(h.digest()).map(([k, v]) => [k, hex(v)]));
+    status.textContent = `${(file.size / 1048576).toFixed(1)} MB in ${Math.round(performance.now() - t0)} ms (hash ${hash.version})`;
+    render();
+  };
+</script>
+</html>

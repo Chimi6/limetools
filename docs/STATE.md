@@ -5,6 +5,26 @@ Update this file in the same commit as the change it describes.
 
 ## Now
 
+- 2026-12-10: **hash 0.1.0** (`crates/hash`, `wasm/hash`). MD5, SHA-1,
+  SHA-224, SHA-256, SHA-384, SHA-512 and CRC-32 written from scratch for
+  LimeKit's Hash Generator: streaming, several algorithms in one pass
+  (16 KB tiles kept in cache), one-shot functions, and a zero-copy input
+  buffer. LimeKit adopts it from the release zip in the same change.
+  - Method: unrolled rounds with renamed variables, round-independent
+    terms added first, additive forms of MD5's G and SHA-1's Maj, SHA-2's
+    Maj reuse, schedules in a 16-word ring; CRC-32 by slicing-by-16 with
+    tables built at run time.
+  - Measured (64 MB, 1 MiB updates): Firefox 162 MD5 842, SHA-1 727,
+    SHA-256 358, SHA-384/512 516/516, CRC-32 2560 MB/s; node 26 846 / 758 /
+    358 / 537 / 2671. LimeKit's TypeScript was 100 / 83 / 71 / 55 in Firefox
+    and 338 / 258 / 204 / 96 in node. Web Crypto's one-shot SHA-256 stays
+    faster (1422 in Firefox, SHA instructions) and SHA-1/384/512 about even.
+  - A SIMD schedule was +13% for SHA-256 only and is not shipped (the
+    module runs without SIMD); `opt-level` 3 was within 2% of `"s"`.
+  - Module 25,130 bytes, 9,440 brotli, budget 27,000: the wasm crate is
+    `no_std` with a trapping panic handler and a small size-class
+    allocator (std's panic formatting and dlmalloc were 13 KB).
+
 - 2026-12-10: **imagefx 0.1.0** (`crates/imagefx`, `wasm/imagefx`): colour
   quantisation, dithering and a streaming animated-GIF encoder for
   LimeKit's Video to GIF and GIF Maker (taking them off FFmpeg) and, later,
