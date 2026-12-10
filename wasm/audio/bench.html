@@ -1,0 +1,33 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>limetools audio benchmark</title>
+<style>body { font: 15px/1.5 system-ui, sans-serif; margin: 2rem; } pre { font: 13px ui-monospace, monospace; }</style>
+</head>
+<body>
+<h1>limetools audio benchmark</h1>
+<p>Three minutes of stereo at 44.1 kHz: the module against the JavaScript WSOLA spike. Serve this folder with <code>audio.wasm</code> next to it (<code>?wasm=</code> another path, <code>&amp;scalar=</code> a build without SIMD).</p>
+<pre id="out">running…</pre>
+<script type="module">
+  import { AudioEngine } from "./audio.js";
+  import { runBench } from "./bench.js";
+  const q = new URLSearchParams(location.search);
+  const out = document.getElementById("out");
+  const lines = [];
+  const log = (s) => { lines.push(s); out.textContent = lines.join("\n"); };
+  try {
+    const engines = { simd: await AudioEngine.load(new URL(q.get("wasm") ?? "./audio.wasm", location.href)) };
+    if (q.get("scalar")) engines.scalar = await AudioEngine.load(new URL(q.get("scalar"), location.href));
+    // Let the page paint first.
+    await new Promise((r) => setTimeout(r, 50));
+    const rows = runBench(engines, { log, runs: +(q.get("runs") ?? 3) });
+    log(`\n| benchmark (${navigator.userAgent}) | ms |\n|---|--:|\n` + rows.map(([l, ms]) => `| ${l} | ${ms} |`).join("\n"));
+    document.title = "done";
+  } catch (e) {
+    log(`error: ${e.message}`);
+    document.title = "error";
+  }
+</script>
+</body>
+</html>

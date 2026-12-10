@@ -27,7 +27,14 @@ for m in "${modules[@]}"; do
     continue
   fi
   package="limetools-${m}-wasm"
-  CARGO_ENCODED_RUSTFLAGS="$flags" \
+  # A module may add its own codegen flags (wasm/<m>/rustflags, e.g.
+  # `-C target-feature=+simd128`), whitespace-separated.
+  module_flags="$flags"
+  if [ -f "wasm/${m}/rustflags" ]; then
+    extra="$(tr -s ' \t\n' "$separator" < "wasm/${m}/rustflags" | sed "s/^${separator}//; s/${separator}\$//")"
+    if [ -n "$extra" ]; then module_flags="${flags}${separator}${extra}"; fi
+  fi
+  CARGO_ENCODED_RUSTFLAGS="$module_flags" \
     cargo build --release --quiet --target wasm32-unknown-unknown -p "$package"
   wasm="target/wasm32-unknown-unknown/release/${package//-/_}.wasm"
   node "wasm/${m}/smoke.mjs" "$wasm"

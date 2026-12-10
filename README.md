@@ -24,6 +24,7 @@ smaller, more robust. Nothing is wrapped or vendored.
 | [`pdf`](crates/pdf/README.md) | Edits PDFs: open (repaired, encrypted), merge, split, reorder, rotate, draw text (standard or embedded Unicode fonts), images and shapes, metadata, save with object streams, AES-256 encryption; 40 to 60 times faster than pdf-lib on large files | 190 KB | 0.1.0 |
 | [`barcode`](crates/barcode/README.md) | Reads QR codes (versions 1 to 40, all levels, Kanji/ECI, mirrored, light-on-dark) and EAN-13, EAN-8, UPC-A, UPC-E, Code 128, Code 39, ITF and Codabar from RGBA pixels in one call: any angle, blur, perspective, poor light, several per image; a 1280x720 camera frame in 10 to 14 ms | 53 KB | 0.2.0 |
 | [`hash`](crates/hash/README.md) | MD5, SHA-1, SHA-224/256, SHA-384/512 and CRC-32, streaming, several algorithms over one pass; 2 to 9 times LimeKit's former TypeScript hashers (MD5 842, SHA-256 358, SHA-512 516 MB/s in Firefox) | 11 KB | 0.1.0 |
+| [`audio`](crates/audio/README.md) | Time-stretch (0.25× to 4×, pitch kept) and pitch shift, resampling, EBU R128 loudness and true peak, normalisation under a true-peak limiter, gain, fades, waveform peaks; three minutes of stereo to 1.5× in 0.1 s | 56 KB | 0.1.0 |
 
 Next on the list (`docs/ROADMAP.md`): Micro QR and a barcode and QR
 encoder, pixel-art upscalers (xBRZ, hqx, scale2x) and RotSprite rotation,
@@ -58,6 +59,7 @@ bench/gif/         test-time GIF encoder comparison (FFmpeg, ImageMagick,
                    gifenc, gifski, gifsicle when installed; never shipped)
 bench/pdf/         test-time comparison with pdf-lib and the corpus check
                    with qpdf and poppler (never shipped)
+bench/audio_compare.py  test-time comparison with FFmpeg for audio (never shipped)
 docs/              STATE.md (now), ROADMAP.md (next), RELEASING.md,
                    CONTRIBUTING.md
 ```

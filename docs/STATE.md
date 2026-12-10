@@ -5,6 +5,30 @@ Update this file in the same commit as the change it describes.
 
 ## Now
 
+- 2026-12-10: **audio 0.1.0** (`crates/audio`, `wasm/audio`). Audio DSP
+  written from scratch for LimeKit's Audio Speed and Audio Volume, which
+  used FFmpeg (a 10.2 MB download) for `atempo` and `loudnorm`, and for its
+  Audio Studio.
+  - Time-stretch: WSOLA (default) and a phase vocoder; pitch shift;
+    resampler; BS.1770-4 / R128 meter with true peak; limiter and
+    normalisation; gain, fades, peaks. All streaming.
+  - Measured (crates/audio/README.md): EBU Tech 3341/3342 synthesised
+    cases within ±0.1 LU (range ±0.2); FFmpeg ebur128 agreement within
+    0.04 LU on real files; normalisation lands on -14.0 LUFS where FFmpeg's
+    single-pass loudnorm lands on -12.3; resampler 137 dB SNR (swresample
+    default 63, soxr 90 at 44.1 → 48 kHz); WSOLA closest to the input of
+    four stretchers by our spectral distance (4.39 dB mean against atempo
+    4.94, our vocoder 5.20, Rubber Band R2 5.67), exact lengths (atempo off
+    by up to 2,896 samples), pitch within 0.01 cent.
+  - Speed: three minutes of stereo to 1.5× in 99 ms (WSOLA) or 522 ms
+    (vocoder) in Firefox 162, normalised in 505 ms; the JavaScript spike
+    took 4.2 s.
+  - Module 147,268 bytes, 55,977 gzipped, 47.5 KB brotli (the module map
+    estimated 35 KB brotli; two stretchers and opt-level 3 are the
+    difference), budget 160,000. SIMD128 via `wasm/audio/rustflags`.
+  - Known gaps: no formant preservation; WSOLA doubles attacks slightly
+    when slowing down; the vocoder softens attacks (93 ms frames).
+
 - 2026-12-10: **pdf 0.1.0** (`crates/pdf`, `wasm/pdf`), PDF editing to
   replace pdf-lib in LimeKit. Built on Sublime 1.1.4 by git tag (its object
   parser, filters, DEFLATE, font subsetter, PNG/JPEG readers, AFM tables);

@@ -1,0 +1,155 @@
+// Proves the module in the browser's execution model under node: loads it,
+// stretches, pitch-shifts, resamples, measures, normalises, fades and
+// peaks synthetic audio through audio.js, and checks the results, the
+// streaming and interleaved paths, and the errors.
+// Run from the repository root after building for wasm32.
+import { readFileSync } from "node:fs";
+import { AudioEngine } from "./audio.js";
+
+const wasmPath = process.argv[2] ?? new URL("../../target/wasm32-unknown-unknown/release/limetools_audio_wasm.wasm", import.meta.url);
+const audio = await AudioEngine.load(readFileSync(wasmPath));
+const failures = [];
+const check = (condition, what) => { if (!condition) failures.push(what); };
+
+const cargoVersion = readFileSync(new URL("./Cargo.toml", import.meta.url), "utf8").match(/^version = "(.*)"/m)[1];
+check(audio.version === cargoVersion, `version ${audio.version} vs Cargo.toml ${cargoVersion}`);
+
+const rate = 44100;
+const sine = (f, amp, secs, r = rate) => Float32Array.from({ length: Math.round(secs * r) }, (_, i) => amp * Math.sin((2 * Math.PI * f * i) / r));
+
+/** The strongest frequency between lo and hi Hz (golden-section on a Hann-windowed DFT). */
+function peakHz(x, r, lo, hi) {
+  const n = x.length;
+  const w = Float64Array.from(x, (v, i) => v * (0.5 - 0.5 * Math.cos((2 * Math.PI * i) / n)));
+  const mag = (f) => {
+    let re = 0, im = 0;
+    const s = (2 * Math.PI * f) / r;
+    for (let i = 0; i < n; i++) { re += w[i] * Math.cos(s * i); im -= w[i] * Math.sin(s * i); }
+    return re * re + im * im;
+  };
+  let a = lo, b = hi;
+  for (let k = 0; k < 40; k++) {
+    const m1 = a + (b - a) * 0.382, m2 = a + (b - a) * 0.618;
+    if (mag(m1) > mag(m2)) b = m2; else a = m1;
+  }
+  return (a + b) / 2;
+}
+
+// Time-stretch: length, pitch, both methods.
+const tone = sine(440, 0.5, 2);
+for (const method of ["wsola", "vocoder"]) {
+  for (const speed of [0.5, 1.5, 4]) {
+    const [y] = audio.stretch([tone], rate, { speed, method });
+    check(y.length === Math.round(tone.length / speed), `${method} ${speed}x length ${y.length}`);
+    const mid = y.subarray(y.length / 4, y.length / 4 + 4096);
+    const f = peakHz(mid, rate, 400, 480);
+    check(Math.abs(f - 440) < 1, `${method} ${speed}x pitch ${f.toFixed(2)}`);
+  }
+  // Pitch shift up a fifth, same length.
+  const [p] = audio.stretch([tone], rate, { speed: 1, pitch: 1.5, method });
+  check(p.length === tone.length, `${method} pitch shift length`);
+  const f = peakHz(p.subarray(20000, 24096), rate, 600, 720);
+  check(Math.abs(f - 660) < 1.5, `${method} pitch shift ${f.toFixed(2)}`);
+}
+
+// Streaming in odd chunks (planar) and interleaved I/O give the same samples as one call.
+{
+  const l = sine(300, 0.4, 1.3), r = sine(500, 0.2, 1.3);
+  const [ol, or] = audio.stretch([l, r], rate, { speed: 1.25 });
+  const s = audio.stretcher({ channels: 2, sampleRate: rate, speed: 1.25 });
+  const got = [[], []];
+  for (let i = 0, step = 777; i < l.length; i += step, step = (step * 3) % 9001 + 1) {
+    const out = s.push([l.subarray(i, i + step), r.subarray(i, i + step)]);
+    got[0].push(...out[0]); got[1].push(...out[1]);
+  }
+  const tail = s.flush();
+  got[0].push(...tail[0]); got[1].push(...tail[1]);
+  s.free();
+  check(got[0].length === ol.length && got[0].every((v, i) => v === ol[i]) && got[1].every((v, i) => v === or[i]), "streaming = one call");
+  const inter = new Float32Array(2 * l.length);
+  for (let i = 0; i < l.length; i++) { inter[2 * i] = l[i]; inter[2 * i + 1] = r[i]; }
+  const t = audio.stretcher({ channels: 2, sampleRate: rate, speed: 1.25 });
+  const a = t.push(inter, { interleaved: true });
+  const b = t.flush({ interleaved: true });
+  t.free();
+  const joined = new Float32Array(a.length + b.length); joined.set(a); joined.set(b, a.length);
+  check(joined.length === 2 * ol.length && ol.every((v, i) => v === joined[2 * i]) && or.every((v, i) => v === joined[2 * i + 1]), "interleaved = planar");
+}
+
+// Loudness: EBU Tech 3341 case 1 (stereo 1 kHz at -23 dBFS reads -23 LUFS) and a true peak.
+{
+  const x = sine(1000, 10 ** (-23 / 20), 20, 48000);
+  const m = audio.loudness([x, x], 48000);
+  check(Math.abs(m.integrated + 23) < 0.1, `integrated ${m.integrated}`);
+  check(Math.abs(m.shortTermMax + 23) < 0.1 && Math.abs(m.momentaryMax + 23) < 0.1, "momentary/short-term");
+  check(m.momentary.length === 200 && m.shortTerm.length === 200, `series ${m.momentary.length}`);
+  const q = Float32Array.from({ length: 48000 }, (_, i) => 0.5 * Math.sin((2 * Math.PI * 12000 * i) / 48000 + Math.PI / 4));
+  const t = audio.loudness([q], 48000);
+  check(Math.abs(t.truePeak + 6.02) < 0.1 && t.samplePeak < -9, `true peak ${t.truePeak} sample ${t.samplePeak}`);
+  const z = audio.loudness([new Float32Array(48000)], 48000);
+  check(z.integrated === -Infinity && z.truePeak === -Infinity, "silence is -Infinity");
+}
+
+// Normalisation to -14 LUFS under -1 dBTP.
+{
+  const x = sine(220, 0.05, 8);
+  const r = audio.normalize([x, x], rate, { target: -14, ceiling: -1 });
+  const after = audio.loudness(r.channels, rate);
+  check(Math.abs(after.integrated + 14) < 0.15, `normalised to ${after.integrated}`);
+  check(after.truePeak <= -0.95, `true peak after ${after.truePeak}`);
+  check(r.channels[0].length === x.length, "normalised length");
+}
+
+// Resample, fade, peaks.
+{
+  const x = sine(1000, 0.5, 1);
+  const [y] = audio.resample([x], 44100, 48000);
+  check(y.length === 48000, `resampled length ${y.length}`);
+  const f = peakHz(y.subarray(10000, 18192), 48000, 990, 1010);
+  check(Math.abs(f - 1000) < 0.5, `resampled pitch ${f}`);
+  const [faded] = audio.fade([new Float32Array(44100).fill(1)], rate, { fadeIn: 0.1, fadeOut: 0.2, shape: "equalPower" });
+  check(faded[0] < 0.01 && faded[22050] === 1 && faded[44099] < 0.01, "fades");
+  const levels = audio.peaks([x], { binSize: 256 });
+  check(levels[0].binSize === 256 && levels[0].channels[0].length === 2 * Math.ceil(44100 / 256), "peak pyramid level 0");
+  check(levels.at(-1).channels[0].length === 2 && Math.abs(levels.at(-1).channels[0][1] - 0.5) < 1e-3, "peak pyramid top");
+  const [fixed] = audio.peaks([x], { bins: 100 });
+  check(fixed.length === 200, "fixed bins");
+}
+
+// Errors are exceptions with a message, and the module keeps working.
+for (const bad of [{ speed: 5 }, { speed: 0 }, { pitch: 9 }, { method: "magic" }]) {
+  let msg = "";
+  try { audio.stretch([tone], rate, bad); } catch (e) { msg = e.message; }
+  check(msg.length > 0, `refused ${JSON.stringify(bad)}`);
+}
+{
+  let msg = "";
+  try { audio.loudness([tone], 10); } catch (e) { msg = e.message; }
+  check(/sample rate/.test(msg), `bad rate: ${msg}`);
+  const s = audio.stretcher({ channels: 1, sampleRate: rate, speed: 2 });
+  s.flush();
+  let ended = false;
+  try { s.flush(); } catch { ended = true; }
+  check(ended, "no input after the end");
+  s.free();
+}
+
+// Speed: three minutes of stereo at 1.5x.
+{
+  const n = rate * 180;
+  const l = Float32Array.from({ length: n }, (_, i) => 0.3 * Math.sin((2 * Math.PI * 220 * i) / rate) + 0.1 * Math.sin((2 * Math.PI * 1250 * i) / rate));
+  for (const method of ["wsola", "vocoder"]) {
+    const t0 = performance.now();
+    audio.stretch([l, l], rate, { speed: 1.5, method });
+    console.log(`${method}: 3 min stereo at 1.5x in ${(performance.now() - t0).toFixed(0)} ms`);
+  }
+  const t0 = performance.now();
+  audio.normalize([l, l], rate, { target: -14 });
+  console.log(`normalize: 3 min stereo in ${(performance.now() - t0).toFixed(0)} ms`);
+}
+
+if (failures.length) {
+  console.error(`audio smoke test: ${failures.length} failure(s)\n  ${failures.join("\n  ")}`);
+  process.exit(1);
+}
+console.log("audio smoke test: ok");
