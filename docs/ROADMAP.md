@@ -8,6 +8,14 @@ matters to a browser tool: speed, size, robustness.
 
 ## Released
 
+- **audio 0.1.0**: time-stretch (WSOLA and a phase vocoder), pitch shift,
+  resampling, EBU R128 loudness and true peak, normalisation with a
+  true-peak limiter, gain, fades, waveform peaks. For LimeKit's Audio Speed
+  and Audio Volume (off FFmpeg) and its coming Audio Studio. Next for it:
+  formant-preserving pitch shift, a harmonic/percussive split so the
+  vocoder keeps attacks sharp, and a WSOLA rule against doubled attacks
+  when slowing down.
+
 - **pdf 0.1.0**: PDF editing for LimeKit's PDF tools and PDF Studio,
   replacing pdf-lib: open (repair, object and cross-reference streams,
   RC4/AES decryption), page operations, drawing (standard 14 and embedded

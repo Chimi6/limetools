@@ -1,0 +1,103 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>limetools audio</title>
+<style>
+  body { font: 16px/1.5 system-ui, sans-serif; max-width: 52rem; margin: 2rem auto; padding: 0 1rem; color: #1d2b1f; }
+  button, input, select { font: inherit; }
+  audio { width: 100%; margin: .5rem 0; }
+  dl { display: grid; grid-template-columns: max-content 1fr; gap: .2rem 1rem; }
+  dt { color: #5b6b5d; }
+  .muted { color: #5b6b5d; }
+  fieldset { border: 1px solid #cfdccf; border-radius: 8px; margin: 1rem 0; }
+</style>
+</head>
+<body>
+<h1>limetools audio</h1>
+<p class="muted">Changes the speed or pitch of a recording, or its loudness, in this page. Nothing is uploaded. The browser decodes the file; the module does the rest; the result is a WAV file.</p>
+<p><input type="file" id="file" accept="audio/*"></p>
+<fieldset>
+  <legend>Speed and pitch</legend>
+  <label>Speed <input type="number" id="speed" value="1.5" min="0.25" max="4" step="0.05"></label>
+  <label>Pitch (semitones) <input type="number" id="semis" value="0" min="-24" max="24" step="1"></label>
+  <label>Method <select id="method"><option value="wsola">WSOLA (speech, general)</option><option value="vocoder">Vocoder (sustained music)</option></select></label>
+  <button id="go-stretch" disabled>Change</button>
+</fieldset>
+<fieldset>
+  <legend>Loudness</legend>
+  <label>Target <input type="number" id="target" value="-14" min="-40" max="-5" step="1"> LUFS</label>
+  <label>Ceiling <input type="number" id="ceiling" value="-1" min="-10" max="0" step="0.5"> dBTP</label>
+  <button id="go-norm" disabled>Normalise</button>
+</fieldset>
+<p id="status" class="muted">Loading…</p>
+<dl id="stats"></dl>
+<audio id="player" controls hidden></audio>
+<p><a id="download" hidden>Download WAV</a></p>
+<script type="module">
+  import { AudioEngine } from "./audio.js";
+  const audio = await AudioEngine.load(new URL("./audio.wasm", import.meta.url));
+  const $ = (id) => document.getElementById(id);
+  const status = $("status");
+  status.textContent = `Ready (module ${audio.version}). Choose a file.`;
+  let input = null;
+
+  const fmt = (v, unit) => (Number.isFinite(v) ? `${v.toFixed(1)} ${unit}` : "silence");
+  function showStats(label, m) {
+    $("stats").replaceChildren(
+      ...[[label, ""], ["Integrated", fmt(m.integrated, "LUFS")], ["Range", fmt(m.range, "LU")],
+        ["Short-term max", fmt(m.shortTermMax, "LUFS")], ["True peak", fmt(m.truePeak, "dBTP")]]
+        .flatMap(([k, v]) => [Object.assign(document.createElement("dt"), { textContent: k }), Object.assign(document.createElement("dd"), { textContent: v })]));
+  }
+
+  function wav(channels, rate) {
+    const n = channels[0].length, ch = channels.length;
+    const buf = new ArrayBuffer(44 + n * ch * 2), v = new DataView(buf);
+    const str = (o, s) => [...s].forEach((c, i) => v.setUint8(o + i, c.charCodeAt(0)));
+    str(0, "RIFF"); v.setUint32(4, 36 + n * ch * 2, true); str(8, "WAVEfmt "); v.setUint32(16, 16, true);
+    v.setUint16(20, 1, true); v.setUint16(22, ch, true); v.setUint32(24, rate, true); v.setUint32(28, rate * ch * 2, true);
+    v.setUint16(32, ch * 2, true); v.setUint16(34, 16, true); str(36, "data"); v.setUint32(40, n * ch * 2, true);
+    let o = 44;
+    for (let i = 0; i < n; i++) for (let c = 0; c < ch; c++) {
+      const x = Math.max(-1, Math.min(1, channels[c][i]));
+      v.setInt16(o, x < 0 ? x * 0x8000 : x * 0x7fff, true); o += 2;
+    }
+    return new Blob([buf], { type: "audio/wav" });
+  }
+
+  function done(channels, rate, ms, what) {
+    const url = URL.createObjectURL(wav(channels, rate));
+    $("player").src = url; $("player").hidden = false;
+    Object.assign($("download"), { href: url, download: `${what}.wav`, hidden: false });
+    status.textContent = `${what}: ${(channels[0].length / rate).toFixed(2)} s, processed in ${ms.toFixed(0)} ms.`;
+  }
+
+  $("file").addEventListener("change", async (e) => {
+    const file = e.target.files[0];
+    if (!file) return;
+    status.textContent = "Decoding…";
+    const ctx = new OfflineAudioContext(1, 1, 48000);
+    const buffer = await ctx.decodeAudioData(await file.arrayBuffer());
+    input = { rate: buffer.sampleRate, channels: Array.from({ length: buffer.numberOfChannels }, (_, c) => buffer.getChannelData(c)) };
+    showStats(file.name, audio.loudness(input.channels, input.rate));
+    status.textContent = `${buffer.duration.toFixed(2)} s, ${buffer.numberOfChannels} channel(s) at ${buffer.sampleRate} Hz.`;
+    $("go-stretch").disabled = $("go-norm").disabled = false;
+  });
+
+  $("go-stretch").addEventListener("click", () => {
+    const t = performance.now();
+    const out = audio.stretch(input.channels, input.rate, { speed: +$("speed").value, pitch: 2 ** (+$("semis").value / 12), method: $("method").value });
+    done(out, input.rate, performance.now() - t, "stretched");
+  });
+
+  $("go-norm").addEventListener("click", () => {
+    const t = performance.now();
+    const r = audio.normalize(input.channels, input.rate, { target: +$("target").value, ceiling: +$("ceiling").value });
+    const ms = performance.now() - t;
+    showStats(`after ${r.gainDb >= 0 ? "+" : ""}${r.gainDb.toFixed(1)} dB`, audio.loudness(r.channels, input.rate));
+    done(r.channels, input.rate, ms, "normalised");
+  });
+</script>
+</body>
+</html>
