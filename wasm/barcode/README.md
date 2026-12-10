@@ -1,12 +1,15 @@
 # barcode in the browser
 
-`barcode.wasm` reads one-dimensional barcodes from pixels inside the
-visitor's browser: EAN-13, EAN-8, UPC-A, UPC-E, Code 128 (and GS1-128),
-Code 39, ITF (Interleaved 2 of 5, ITF-14 included) and Codabar, at any
-angle, upside down, several to an image. Pictures never leave the machine.
-The module has no dependencies and no JavaScript beyond `barcode.js`, the
-one small file that moves pixels in and results out. It is 70 KB (29 KB
-gzipped) and reads a 1280x720 camera frame in 3 to 7 ms.
+`barcode.wasm` reads QR codes and one-dimensional barcodes from pixels
+inside the visitor's browser: QR codes (versions 1 to 40, every error
+correction level, Kanji and ECI text, structured append, mirrored and
+light-on-dark symbols), EAN-13, EAN-8, UPC-A, UPC-E, Code 128 (and
+GS1-128), Code 39, ITF (Interleaved 2 of 5, ITF-14 included) and Codabar,
+at any angle, several to an image, all from one call. Pictures never leave
+the machine. The module has no dependencies and no JavaScript beyond
+`barcode.js`, the one small file that moves pixels in and results out. It
+is 123 KB (53 KB gzipped) and reads a 1280x720 camera frame, QR and 1D
+together, in 10 to 14 ms.
 
 It is meant for the browsers where the Shape Detection API's
 `BarcodeDetector` is missing (Firefox, Safari, desktop Chrome on Linux and
@@ -68,8 +71,10 @@ const detect = native
   first, empty when there is no code. Throws a `RangeError` for a buffer of
   the wrong size or an unknown format name.
 - **Options**:
-  - `formats`: names from `FORMATS` to report (all by default). Fewer is a
-    little faster and can only lower the chance of a misread.
+  - `formats`: names from `FORMATS` to report (all by default). Fewer is
+    faster and can only lower the chance of a misread: `["qr_code"]` skips
+    the 1D pass (6 to 7 ms a 1280x720 frame), the 1D names alone skip the
+    QR pass (3 to 7 ms).
   - `tryHarder`: for still images. More candidate regions, lines at eight
     angles over the whole image when the regions read nothing, and slightly
     turned lines for a region that read nothing: about five times the time
@@ -80,18 +85,35 @@ const detect = native
 
   ```js
   {
-    format: "ean_13",          // ean_13 ean_8 upc_a upc_e code_128 code_39 itf codabar
+    format: "ean_13",          // ean_13 ean_8 upc_a upc_e code_128 code_39 itf codabar qr_code
     text: "5901234123457",     // see below
     rawValue: "5901234123457", // the same, as BarcodeDetector names it
     bytes: Uint8Array,         // the decoded bytes (differ from text only for Code 128 above 127)
     gs1: false,                // Code 128 that began with FNC1 (GS1-128)
     cornerPoints: [{x, y}, {x, y}, {x, y}, {x, y}], // also as `corners`
     boundingBox: { x, y, width, height },
-    lines: 12,                 // scan lines that read it: more, more certain
+    lines: 12,                 // scan lines that read it: more, more certain (1 for QR)
+    qr: {                      // QR codes only
+      version: 3,              // 1 to 40
+      ecLevel: "M",            // L M Q H
+      mask: 5,
+      mirrored: false,         // printed mirrored, or seen through the back
+      inverted: false,         // light modules on a dark ground
+      sequence: null,          // structured append: { index, total, parity }
+      corrected: 0,            // codewords Reed-Solomon corrected
+    },
   }
   ```
 
-  `text`: EAN and UPC with their check digit; a 13-digit EAN beginning with
+  A QR code's `text` is decoded from its bytes by `barcode.js`, each run in
+  its own character set with `TextDecoder`: UTF-8 (byte segments that are
+  valid UTF-8, or ECI 26), Shift JIS (Kanji segments, ECI 20, and byte
+  segments that look like it), ISO-8859-1 (the standard's default), or the
+  set an ECI names (ISO-8859-2 to -16, Windows-1250 to -1256, Big5,
+  GB 18030, EUC-KR, UTF-16BE). `bytes` is the raw payload. A GS1 QR code
+  (FNC1 first) has `gs1: true` and its `%` separators as GS (`\u001d`).
+
+  1D `text`: EAN and UPC with their check digit; a 13-digit EAN beginning with
   0 is reported as `upc_a` with 12 digits; UPC-E as its 8 digits (number
   system, six digits, check). Code 128 with a GS1 FNC1 after the first
   position as ASCII GS (`\u001d`), and bytes above 127 (FNC4) as Latin-1.
@@ -99,10 +121,12 @@ const detect = native
   character are not applied). Codabar without its A/B/C/D start and stop.
   ITF as its digits.
 
-  `cornerPoints` run in reading order: the start and end of the first scan
-  line that read the code, then the end and start of the last. They span
-  the bars, guard bars included, and the height the lines covered (not the
-  quiet zones and not the printed digits).
+  `cornerPoints` run in reading order. For a 1D code: the start and end of
+  the first scan line that read it, then the end and start of the last.
+  They span the bars, guard bars included, and the height the lines covered
+  (not the quiet zones and not the printed digits). For a QR code: the
+  symbol's top-left, top-right, bottom-right and bottom-left corners (its
+  modules, not the quiet zone), as `DetectedBarcode` gives them.
 - **`reader.frame(width, height, options?)`** and
   **`reader.decodeFrame(width, height, options?)`**: the zero-allocation
   path. `frame` returns a `Uint8ClampedArray` view of the module's own pixel
@@ -120,11 +144,38 @@ fresh instance from the compiled module first, so the next call works.
 
 ## Size and speed
 
-`barcode.wasm` 0.1.0: 70,193 bytes, 29,392 gzipped. `scripts/check-wasm.sh`
-holds it to `size-budget` (74,000) in CI. Built with `opt-level = "s"`,
-chosen by measuring the four levels on the same code (node 22, V8, mean of
-20 frames each, 1280x720 photo-like frames from the `speed` example, best of
-three runs per frame, on a machine with other work running):
+`barcode.wasm` 0.2.0: 123,566 bytes, 52,874 gzipped (0.1.0, 1D only:
+70,193 and 29,392). `scripts/check-wasm.sh` holds it to `size-budget`
+(130,000) in CI. Speed on 1280x720 frames, every format on (node 26, mean
+of 20 frames, best of three runs each; `crates/barcode/README.md` has the
+full table):
+
+| frame | default, ms | try_harder, ms |
+|---|--:|--:|
+| one QR code | 12.8 | 49.4 |
+| a QR code and a 1D code | 9.9 | 47.2 |
+| one 1D code | 10.2 | 49.9 |
+| four 1D codes | 14.4 | 56.5 |
+| no code | 12.3 | 49.2 |
+
+QR in the same module as 1D, rather than a module of its own, was measured
+too: this module built with the 1D pass cut out is 80,115 bytes (34,993
+gzipped: the allocator, runtime and loader glue come with any module), so
+a page that reads both would fetch 64 KB gzipped in two modules, make two
+calls and convert every frame to grey twice, against 53 KB, one call and
+one conversion here. The QR code is 53 KB of the 123 (by the
+sizes of the functions in an unstripped build): the detector (binarizer,
+finder search and outlines, triples, homography fit, alignment search,
+sampling) about 32, reading (format, unmasking, Reed-Solomon, data) about
+15, the JSON for its details 1. Sorting uses a
+small insertion sort, not the standard library's (a few KB per type).
+
+Built with `opt-level = "s"`, chosen for 0.1.0 by measuring the four levels
+on the same code (node 22, V8, mean of 20 frames each, 1280x720 photo-like
+frames from the `speed` example, best of three runs per frame, on a
+machine with other work running); for 0.2.0 `"z"` would save 8% (130,559
+against 141,000 bytes before the trims above) and was not taken, for the
+same reason:
 
 | opt-level | bytes | gzipped | one code, ms | no code, ms | four codes, ms | try_harder, one code, ms |
 |---|--:|--:|--:|--:|--:|--:|

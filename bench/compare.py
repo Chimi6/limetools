@@ -1,8 +1,9 @@
 #!/usr/bin/env python3
-"""Test-time comparison of limetools' barcode decoder with zxing-cpp.
+"""Test-time comparison of limetools' barcode decoder with zxing-cpp (and,
+for QR codes, quirc and qr-scanner).
 
-Never shipped and never a dependency of the module: zxing-cpp is used here
-only as a reference, through its Python package, on the same images.
+Never shipped and never a dependency of the module: the other decoders are
+used here only as references, on the same images.
 
   python3 -m venv .venv && .venv/bin/pip install zxing-cpp pillow
   cargo build --release -p limetools-barcode --features testkit --example rates --example decode_pgm
@@ -11,6 +12,12 @@ only as a reference, through its Python package, on the same images.
   .venv/bin/python bench/compare.py synthetic [--n 40]
   # 2. zxing-cpp's own sample photos (Apache-2.0), fetched into bench/samples:
   .venv/bin/python bench/compare.py samples
+  # 3. QR: the synthetic set of the qr_rates example, and zxing-cpp's QR
+  #    sample photos; also against quirc (cloned and built with cc) and
+  #    qr-scanner (npm pack; run under node), both fetched into bench/samples:
+  cargo build --release -p limetools-barcode --features testkit --example qr_rates --example decode_pgm
+  .venv/bin/python bench/compare.py qr-synthetic [--n 40]
+  .venv/bin/python bench/compare.py qr-samples
 
 Prints Markdown tables of decode rates for both decoders, in their
 still-image modes (ours with try_harder, zxing-cpp's defaults: try harder,
@@ -18,6 +25,7 @@ rotate, downscale, invert) and their fast modes (ours by default, zxing-cpp
 with try_rotate, try_downscale and try_invert off), and the time per image.
 """
 
+import json
 import os
 import subprocess
 import sys
@@ -196,10 +204,211 @@ def samples():
     run_all(items, "sample folder")
 
 
+# ---- QR codes -------------------------------------------------------------
+
+QUIRC = SAMPLES / "quirc"
+QR_SCANNER = SAMPLES / "qr-scanner"
+
+
+def qr_tools():
+    """quirc built from a fresh clone, and qr-scanner's worker from npm,
+    both into bench/samples (never committed)."""
+    SAMPLES.mkdir(parents=True, exist_ok=True)
+    if not QUIRC.exists():
+        subprocess.run(["git", "clone", "--depth", "1", "https://github.com/dlbeer/quirc.git", str(QUIRC)], check=True)
+    exe = SAMPLES / "quirc_pgm"
+    if not exe.exists():
+        lib = QUIRC / "lib"
+        subprocess.run(["cc", "-O2", f"-I{lib}", str(ROOT / "bench" / "quirc_pgm.c"),
+                        *[str(c) for c in sorted(lib.glob("*.c"))], "-lm", "-o", str(exe)], check=True)
+    worker = QR_SCANNER / "package" / "qr-scanner-worker.min.js"
+    if not worker.exists():
+        QR_SCANNER.mkdir(parents=True, exist_ok=True)
+        subprocess.run(["npm", "pack", "qr-scanner@1.4.2", "--pack-destination", str(QR_SCANNER)], check=True,
+                       stdout=subprocess.DEVNULL)
+        tgz = next(QR_SCANNER.glob("qr-scanner-*.tgz"))
+        subprocess.run(["tar", "xzf", str(tgz), "-C", str(QR_SCANNER)], check=True)
+    return exe, worker
+
+
+def as_text(data, charsets=None):
+    """Bytes as text: by the given charset runs, else UTF-8, Shift JIS or
+    ISO-8859-1, whichever decodes."""
+    if charsets:
+        return "".join(data[a:b].decode(cs, "replace") for cs, a, b in charsets)
+    for cs in ("utf-8", "shift_jis"):
+        try:
+            return data.decode(cs)
+        except UnicodeDecodeError:
+            pass
+    return data.decode("latin1")
+
+
+def run_lines(args, paths, parse):
+    """Runs a PGM driver over paths in chunks; parse(line) -> (file, result or None, ms)."""
+    results, times = defaultdict(list), {}
+    for i in range(0, len(paths), 200):
+        out = subprocess.run(args + [str(p) for p in paths[i:i + 200]], check=True, capture_output=True,
+                             text=True).stdout
+        for line in out.splitlines():
+            file, res, ms = parse(line)
+            times[file] = ms
+            if res is not None:
+                results[file].append(res)
+    return results, times
+
+
+def qr_ours(paths, harder):
+    def parse(line):
+        file, fmt, text, ms = line.split("\t")
+        if fmt != "qr_code" or not text.startswith("q:"):
+            return file, None, float(ms)
+        _, runs, hexed = text.split(":", 2)
+        data = bytes.fromhex(hexed)
+        charsets = [(cs, int(a), int(b)) for cs, a, b in (r.split(",") for r in runs.split(";") if r)]
+        return file, as_text(data, charsets), float(ms)
+    exe = [str(EXAMPLES / "decode_pgm")] + (["--harder"] if harder else [])
+    return run_lines(exe, paths, parse)
+
+
+def qr_quirc(paths, exe):
+    def parse(line):
+        file, hexed, ms = line.split("\t")
+        return file, (None if hexed == "-" else as_text(bytes.fromhex(hexed))), float(ms)
+    return run_lines([str(exe)], paths, parse)
+
+
+def qr_scanner(paths, worker, invert):
+    def parse(line):
+        file, hexed, ms = line.split("\t")
+        return file, (None if hexed == "-" else bytes.fromhex(hexed).decode("utf-8")), float(ms)
+    return run_lines(["node", str(ROOT / "bench" / "qr_scanner.mjs"), str(worker)] + (["--invert"] if invert else []),
+                     paths, parse)
+
+
+def qr_zxing(path, fast):
+    img = Image.open(path).convert("L")
+    t = time.perf_counter()
+    opts = dict(formats=zxingcpp.BarcodeFormat.QRCode, text_mode=zxingcpp.TextMode.Plain)
+    if fast:
+        opts.update(try_rotate=False, try_downscale=False, try_invert=False)
+    found = zxingcpp.read_barcodes(img, **opts)
+    ms = (time.perf_counter() - t) * 1000
+    return [b.text for b in found], ms
+
+
+def qr_run_all(items, group_name):
+    """items: (path, [expected texts], group). An image counts when every
+    expected text is among the decoder's results; a result that is none of
+    them is wrong."""
+    exe, worker = qr_tools()
+    paths = [p for p, *_ in items]
+    modes = []
+    for harder in (False, True):
+        res, times = qr_ours(paths, harder)
+        modes.append((f"limetools{' try_harder' if harder else ''}", res, times))
+    for fast in (True, False):
+        res, times = {}, {}
+        for p in paths:
+            res[str(p)], times[str(p)] = qr_zxing(p, fast)
+        modes.append((f"zxing-cpp{' fast' if fast else ' default'}", res, times))
+    res, times = qr_quirc(paths, exe)
+    modes.append(("quirc", res, times))
+    for invert in (False, True):
+        res, times = qr_scanner(paths, worker, invert)
+        modes.append((f"qr-scanner{' both' if invert else ''}", res, times))
+    groups = []
+    for _, _, g in items:
+        if g not in groups:
+            groups.append(g)
+    rows = []
+    for g in groups:
+        sel = [it for it in items if it[2] == g]
+        cells = []
+        for _, res, _ in modes:
+            ok = sum(1 for p, want, _ in sel if all(w in res.get(str(p), []) for w in want))
+            cells.append(f"{100 * ok / len(sel):.0f}%")
+        rows.append((f"{g} ({len(sel)})", cells))
+    table(rows, [m[0] for m in modes], f"QR decode rate by {group_name} ({len(items)} images)")
+    print()
+    for name, res, times in modes:
+        ok = sum(1 for p, want, _ in items if all(w in res.get(str(p), []) for w in want))
+        wrong = sum(1 for p, want, _ in items for r in res.get(str(p), []) if r not in want)
+        ms = sorted(times.values())
+        print(f"- {name}: {ok}/{len(items)} ({100 * ok / len(items):.1f}%), {wrong} wrong, "
+              f"median {ms[len(ms) // 2]:.2f} ms, mean {sum(ms) / len(ms):.2f} ms")
+
+
+def qr_synthetic(n):
+    d = OUT / "qr-synthetic"
+    d.mkdir(parents=True, exist_ok=True)
+    subprocess.run([str(EXAMPLES / "qr_rates"), "--n", str(n), "--write", str(d)], check=True,
+                   stdout=subprocess.DEVNULL)
+    items = []
+    for line in (d / "manifest.tsv").read_text().splitlines():
+        f, _, hexes, cond, charsets = line.split("\t")
+        want = [bytes.fromhex(h).decode(cs) for h, cs in zip(hexes.split(","), charsets.split(","))]
+        items.append((d / f, want, cond))
+    qr_run_all(items, "condition")
+
+
+def expected_text(img):
+    """The text zxing-cpp's test suite expects for a sample: from
+    `<stem>.txt` or `<stem>.toml` (TextPlain), or the same for the stem up
+    to its last '-' (a series of photos of one code); '!' marks are
+    dropped."""
+    stem = img.stem.rstrip("!")
+    for name in (stem, stem.rsplit("-", 1)[0] if "-" in stem else None):
+        if not name:
+            continue
+        txt = img.with_name(name + ".txt")
+        if txt.exists():
+            return txt.read_bytes().decode("utf-8", "replace")
+        toml = img.with_name(name + ".toml")
+        if toml.exists():
+            for line in toml.read_text("utf-8", "replace").splitlines():
+                if line.startswith("TextPlain"):
+                    return json.loads(line.split("=", 1)[1].strip())
+    return None
+
+
+def qr_samples():
+    """zxing-cpp's QR test photographs (Apache-2.0), fetched into
+    bench/samples, never committed."""
+    repo = SAMPLES / "zxing-cpp"
+    if not repo.exists():
+        SAMPLES.mkdir(parents=True, exist_ok=True)
+        subprocess.run(["git", "clone", "--depth", "1", "--filter=blob:none", "--sparse",
+                        "https://github.com/zxing-cpp/zxing-cpp.git", str(repo)], check=True)
+        subprocess.run(["git", "-C", str(repo), "sparse-checkout", "set", "test/samples"], check=True)
+    base = repo / "test" / "samples"
+    pgm = OUT / "qr-samples"
+    pgm.mkdir(parents=True, exist_ok=True)
+    items = []
+    for folder in sorted(base.iterdir()):
+        if not folder.name.startswith("qrcode-"):
+            continue
+        for img in sorted(folder.iterdir()):
+            if img.suffix.lower() not in (".png", ".jpg", ".jpeg", ".gif", ".webp"):
+                continue
+            text = expected_text(img)
+            if text is None:
+                continue
+            out = pgm / f"{folder.name}-{img.stem}.pgm"
+            if not out.exists():
+                Image.open(img).convert("L").save(out)
+            items.append((out, [text], folder.name))
+    qr_run_all(items, "sample folder")
+
+
 if __name__ == "__main__":
     what = sys.argv[1] if len(sys.argv) > 1 else "synthetic"
     n = int(sys.argv[sys.argv.index("--n") + 1]) if "--n" in sys.argv else 40
     if what == "synthetic":
         synthetic(n)
+    elif what == "qr-synthetic":
+        qr_synthetic(n)
+    elif what == "qr-samples":
+        qr_samples()
     else:
         samples()

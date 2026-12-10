@@ -1,13 +1,13 @@
 [package]
 name = "limetools-barcode"
-version = "0.1.0"
-description = "1D barcode decoder (EAN/UPC, Code 128, Code 39, ITF, Codabar) from RGBA pixels, written from scratch"
+version = "0.2.0"
+description = "QR code and 1D barcode decoder (EAN/UPC, Code 128, Code 39, ITF, Codabar) from RGBA pixels, written from scratch"
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 repository.workspace = true
 authors.workspace = true
-keywords = ["barcode", "ean", "code128", "wasm", "no_std"]
+keywords = ["barcode", "qr", "ean", "wasm", "no_std"]
 categories = ["multimedia::images", "no-std", "wasm"]
 publish = false
 
@@ -47,4 +47,12 @@ required-features = ["testkit"]
 
 [[example]]
 name = "debug_pgm"
+required-features = ["testkit"]
+
+[[example]]
+name = "qr_debug"
+required-features = ["testkit"]
+
+[[example]]
+name = "qr_rates"
 required-features = ["testkit"]

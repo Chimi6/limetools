@@ -1,5 +1,6 @@
 //! Decodes PGM (P5) files and prints one line per result:
-//! `file<TAB>format<TAB>text<TAB>milliseconds`, or `file<TAB>-<TAB><TAB>ms`
+//! `file<TAB>format<TAB>text<TAB>milliseconds` (for a QR code, the text
+//! field is `q:<charset runs>:<hex bytes>`), or `file<TAB>-<TAB><TAB>ms`
 //! when nothing was found. Used by `bench/compare.py`.
 //!
 //! cargo run --release -p limetools-barcode --example decode_pgm -- [--harder] FILE...
@@ -57,6 +58,20 @@ fn main() {
             println!("{file}\t-\t\t{ms:.3}");
         }
         for b in found {
+            if let Some(q) = &b.qr {
+                let chunks: Vec<String> = q
+                    .chunks
+                    .iter()
+                    .map(|(l, a, e)| format!("{l},{a},{e}"))
+                    .collect();
+                let hex: String = b.bytes.iter().map(|x| format!("{x:02x}")).collect();
+                println!(
+                    "{file}\t{}\tq:{}:{hex}\t{ms:.3}",
+                    b.format.name(),
+                    chunks.join(";")
+                );
+                continue;
+            }
             let text: String = b
                 .text
                 .chars()

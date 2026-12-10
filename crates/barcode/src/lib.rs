@@ -45,6 +45,7 @@ mod decode;
 mod image;
 mod locate;
 mod math;
+mod qr;
 mod scan;
 #[cfg(any(test, feature = "testkit"))]
 pub mod testkit;
@@ -64,11 +65,12 @@ pub enum Format {
     Code39,
     Itf,
     Codabar,
+    QrCode,
 }
 
 impl Format {
     /// Every format, in the order of their bits in [`Formats`].
-    pub const ALL: [Format; 8] = [
+    pub const ALL: [Format; 9] = [
         Format::Ean13,
         Format::Ean8,
         Format::UpcA,
@@ -77,10 +79,11 @@ impl Format {
         Format::Code39,
         Format::Itf,
         Format::Codabar,
+        Format::QrCode,
     ];
 
     /// The `BarcodeDetector` name: `ean_13`, `ean_8`, `upc_a`, `upc_e`,
-    /// `code_128`, `code_39`, `itf`, `codabar`.
+    /// `code_128`, `code_39`, `itf`, `codabar`, `qr_code`.
     pub fn name(self) -> &'static str {
         match self {
             Format::Ean13 => "ean_13",
@@ -91,6 +94,7 @@ impl Format {
             Format::Code39 => "code_39",
             Format::Itf => "itf",
             Format::Codabar => "codabar",
+            Format::QrCode => "qr_code",
         }
     }
 
@@ -110,7 +114,12 @@ impl Format {
     fn self_checking(self) -> bool {
         matches!(
             self,
-            Format::Ean13 | Format::Ean8 | Format::UpcA | Format::UpcE | Format::Code128
+            Format::Ean13
+                | Format::Ean8
+                | Format::UpcA
+                | Format::UpcE
+                | Format::Code128
+                | Format::QrCode
         )
     }
 }
@@ -121,7 +130,7 @@ pub struct Formats(pub u16);
 
 impl Formats {
     /// Every supported format.
-    pub const ALL: Formats = Formats(0xff);
+    pub const ALL: Formats = Formats(0x1ff);
 
     /// No format.
     pub const NONE: Formats = Formats(0);
@@ -133,6 +142,11 @@ impl Formats {
     #[must_use]
     pub fn with(self, format: Format) -> Formats {
         Formats(self.0 | format.bit())
+    }
+
+    /// Any of the one-dimensional formats.
+    fn any_linear(self) -> bool {
+        self.0 & 0xff != 0
     }
 
     fn any_upc_ean(self) -> bool {
@@ -206,8 +220,36 @@ pub struct Barcode {
     /// of the last line. From the scan lines, so it spans the bars (guards
     /// included) and the height the lines covered, not the quiet zones.
     pub corners: [Point; 4],
-    /// How many scan lines read it. More lines, more certainty.
+    /// How many scan lines read it. More lines, more certainty. 1 for a
+    /// QR code.
     pub lines: u32,
+    /// QR codes: what the symbol said about itself.
+    pub qr: Option<QrInfo>,
+}
+
+/// The details of a QR symbol.
+#[derive(Clone, Debug, PartialEq)]
+pub struct QrInfo {
+    /// 1 to 40.
+    pub version: u8,
+    /// Error correction level: `L`, `M`, `Q` or `H`.
+    pub ec: char,
+    /// Data mask, 0 to 7.
+    pub mask: u8,
+    /// Read transposed: printed mirrored, or seen through the back.
+    pub mirrored: bool,
+    /// Light modules on a dark ground.
+    pub inverted: bool,
+    /// Structured append: index of this symbol, count of symbols, parity.
+    pub sequence: Option<(u8, u8, u8)>,
+    /// The character set of each run of [`Barcode::bytes`]: `(label,
+    /// start, end)`, labels as `TextDecoder` takes them (`latin1` for
+    /// ISO-8859-1 proper). [`Barcode::text`] is exact for `utf-8` and
+    /// `latin1`; other sets (Shift JIS for Kanji, ECI-named sets) are in
+    /// it as ISO-8859-1 for a host to decode.
+    pub chunks: Vec<(&'static str, usize, usize)>,
+    /// Codewords Reed-Solomon corrected.
+    pub corrected: u32,
 }
 
 impl Barcode {
@@ -232,6 +274,7 @@ impl Barcode {
 pub struct Decoder {
     gray: Vec<u8>,
     work: collect::Workspace,
+    qr: qr::Workspace,
 }
 
 impl Decoder {
@@ -281,7 +324,15 @@ impl Decoder {
             width,
             height,
         };
-        collect::run(&img, options, &mut self.work)
+        let mut found = if options.formats.any_linear() {
+            collect::run(&img, options, &mut self.work)
+        } else {
+            Vec::new()
+        };
+        if options.formats.contains(Format::QrCode) {
+            found.extend(qr::run(&img, options, &mut self.qr));
+        }
+        found
     }
 }
 
