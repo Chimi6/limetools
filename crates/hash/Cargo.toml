@@ -1,0 +1,21 @@
+[package]
+name = "limetools-hash"
+version = "0.1.0"
+description = "Streaming MD5, SHA-1, SHA-224/256, SHA-384/512 and CRC-32, written from scratch for WebAssembly"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+keywords = ["hash", "sha256", "md5", "wasm", "no_std"]
+categories = ["cryptography", "no-std", "wasm"]
+publish = false
+
+[lib]
+name = "hash"
+
+[lints]
+workspace = true
+
+[[example]]
+name = "speed"

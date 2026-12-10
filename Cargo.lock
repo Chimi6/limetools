@@ -17,6 +17,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "limetools-hash"
+version = "0.1.0"
+
+[[package]]
+name = "limetools-hash-wasm"
+version = "0.1.0"
+dependencies = [
+ "limetools-hash",
+]
+
+[[package]]
 name = "limetools-imagefx"
 version = "0.1.0"
 dependencies = [
