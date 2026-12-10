@@ -1,0 +1,13 @@
+# file	format	text (one line per code; a file with none expects nothing)
+ean13-tilted.pgm	ean_13	4006381333931
+upca-upside-down.pgm	upc_a	036000291452
+ean8-small.pgm	ean_8	96385074
+upce-dim.pgm	upc_e	04252614
+code128-perspective.pgm	code_128	LIMEKIT 2026
+code39-shadow.pgm	code_39	LIME-42
+itf14-carton.pgm	itf	15400141288763
+codabar-library.pgm	codabar	31117013206375
+multi-three.pgm	ean_13	5901234123457
+multi-three.pgm	code_128	BOX-0042
+multi-three.pgm	itf	00123456
+none-clutter.pgm

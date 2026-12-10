@@ -1,0 +1,73 @@
+# limetools
+
+Small, fast, from-scratch Rust → WebAssembly engines for
+[LimeKit](https://github.com/Chimi6)'s browser tools.
+
+LimeKit is a tools site that runs entirely in the visitor's browser: files
+and camera frames never leave the machine. limetools holds the heavy parts
+of its tools as independent WebAssembly modules. Each module is built,
+versioned and released on its own, so a page downloads only the module it
+uses, and each comes with a dependency-free JavaScript loader (no
+wasm-bindgen, no bundler).
+
+Every module is our own implementation, written after studying the best
+open-source projects in its area and credited in its README, with the aim
+of being a little better than them where a browser tool feels it: faster,
+smaller, more robust. Nothing is wrapped or vendored.
+
+## Modules
+
+| module | what it does | size (gzipped) | latest |
+|---|---|--:|---|
+| [`barcode`](crates/barcode/README.md) | Reads EAN-13, EAN-8, UPC-A, UPC-E, Code 128, Code 39, ITF and Codabar from RGBA pixels: any angle, blur, poor light, several per image; a 1280x720 camera frame in 3 to 7 ms | 29 KB | 0.1.0 |
+
+Next on the list (`docs/ROADMAP.md`): QR decoding, a barcode encoder,
+pixel-art upscalers (xBRZ, hqx, scale2x) and RotSprite rotation, fast image
+filters, text diff, and later OCR.
+
+## Using a module
+
+Download a release (`<module>-<version>-wasm.zip`, from the GitHub Releases
+page; tags are `<module>-v<version>`), check it against the release's
+`SHA256SUMS`, and serve the `.wasm` and `.js` with the page:
+
+```js
+import { BarcodeReader } from "./barcode.js";
+const reader = await BarcodeReader.load(new URL("./barcode.wasm", import.meta.url));
+const codes = reader.decode(ctx.getImageData(0, 0, width, height));
+```
+
+Each module's `wasm/<module>/README.md` (also in its zip) has the API.
+
+## Layout
+
+```
+crates/<module>/   the pure Rust core: no_std (with alloc) where practical,
+                   no dependencies, tested natively
+wasm/<module>/     the wasm32 export layer, the JavaScript loader, a node
+                   smoke test, a demo page, and the module's size budget
+scripts/           check-wasm.sh (build, smoke, size budget), package.sh
+                   (release zip), check-versions.sh, changelog-section.sh
+bench/compare.py   test-time comparison with zxing-cpp (never shipped)
+docs/              STATE.md (now), ROADMAP.md (next), RELEASING.md,
+                   CONTRIBUTING.md
+```
+
+## Building
+
+```
+rustup target add wasm32-unknown-unknown
+cargo test --workspace
+./scripts/check-wasm.sh          # builds every module, smoke-tests it under node, checks its size
+```
+
+CI (`.github/workflows/ci.yml`) runs formatting, clippy, documentation,
+the tests on Linux, macOS and Windows, a decode-rate floor, and the
+WebAssembly build with its smoke test and size budget on every push.
+`docs/RELEASING.md` has the release process.
+
+## License
+
+GNU Affero General Public License, version 3 or later, like Sublime.
+`LICENSING.md` says what that means in practice; `NOTICE` has the credits
+that are not code.

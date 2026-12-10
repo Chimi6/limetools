@@ -1,0 +1,16 @@
+# Build output
+target/
+dist/
+
+# AI working documents: specs, plans, context notes. Never committed.
+temp/
+.superpowers/
+.claude/
+
+# rustfmt backups
+**/*.rs.bk
+
+# Benchmark downloads and outputs (bench/compare.py)
+bench/out/
+bench/samples/
+__pycache__/
