@@ -113,6 +113,68 @@ for (const path of ["/usr/share/fonts/dejavu-sans-fonts/DejaVuSans.ttf", "/usr/s
   break;
 }
 
+// Text with positions, search, true redaction, scrubbing.
+{
+  const doc = pdf.create();
+  doc.addPage([400, 300]);
+  const f = doc.embedStandardFont("Helvetica");
+  doc.drawText(0, "Name: John Smith, born 1970", { x: 20, y: 200, size: 12, font: f });
+  doc.drawText(0, "Second line", { x: 20, y: 150, size: 12, font: f });
+  doc.setInfo("Author", "John Smith");
+  const src = pdf.open(doc.save());
+  const t = src.pageText(0);
+  check(t.text === "Name: John Smith, born 1970\nSecond line", `pageText ${JSON.stringify(t.text)}`);
+  check(t.count === 38 && Math.abs(t.quads[0] - 20) < 0.01, `glyph quads ${t.count} ${t.quads[0]}`);
+  const hits = src.findText(0, "johnsmith");
+  check(hits.length === 1 && hits[0].glyphs.length === 9 && hits[0].boxes.length === 1, `findText ${JSON.stringify(hits)}`);
+  const report = src.redactPage(0, hits[0].boxes);
+  check(report.glyphs === 10 && report.flatten === null, `redactPage ${JSON.stringify(report)}`);
+  check(src.scrubText(["John Smith"]) === 1, "scrubText");
+  const red = pdf.open(src.save());
+  const after = red.pageText(0).text;
+  check(!/john|smith/i.test(after) && after.startsWith("Name:") && after.includes("born 1970"), `after redaction ${JSON.stringify(after)}`);
+  check(!/smith/i.test(ascii(red.save({ compress: false }))), "no trace in the bytes");
+  check(red.getInfo().Author === "", `author scrubbed: ${JSON.stringify(red.getInfo())}`);
+  const vt = red.viewTransform(0, 90);
+  check(vt.width === 300 && vt.height === 400 && vt.matrix.join() === "0,1,1,0,0,0", `viewTransform ${JSON.stringify(vt)}`);
+  for (const d of [doc, src, red]) d.close();
+}
+
+// Compression: a photographic PNG drawn small becomes a smaller JPEG.
+{
+  const { deflateSync } = await import("node:zlib");
+  const w = 1200, h = 1000;
+  const raw = Buffer.alloc((w * 3 + 1) * h);
+  let seed = 7;
+  for (let y = 0; y < h; y++) {
+    raw[y * (w * 3 + 1)] = 0;
+    for (let x = 0; x < w * 3; x++) {
+      seed = (seed * 1103515245 + 12345) & 0x7fffffff;
+      raw[y * (w * 3 + 1) + 1 + x] = ((x + y) & 255) ^ (seed >> 27);
+    }
+  }
+  const crc = (buf) => { let c, table = []; for (let n = 0; n < 256; n++) { c = n; for (let k = 0; k < 8; k++) c = c & 1 ? 0xedb88320 ^ (c >>> 1) : c >>> 1; table[n] = c >>> 0; } let r = -1; for (const b of buf) r = table[(r ^ b) & 255] ^ (r >>> 8); return (r ^ -1) >>> 0; };
+  const chunk = (type, data) => { const len = Buffer.alloc(4); len.writeUInt32BE(data.length); const td = Buffer.concat([Buffer.from(type), data]); const c = Buffer.alloc(4); c.writeUInt32BE(crc(td)); return Buffer.concat([len, td, c]); };
+  const ihdr = Buffer.alloc(13); ihdr.writeUInt32BE(w, 0); ihdr.writeUInt32BE(h, 4); ihdr[8] = 8; ihdr[9] = 2;
+  const pngBytes = Buffer.concat([Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]), chunk("IHDR", ihdr), chunk("IDAT", deflateSync(raw)), chunk("IEND", Buffer.alloc(0))]);
+  const doc = pdf.create();
+  doc.addPage([612, 792]);
+  doc.drawImage(0, doc.embedPng(pngBytes), { x: 72, y: 72, width: 300, height: 250 });
+  const before = doc.save();
+  const big = pdf.open(before);
+  const full = big.compress({ jpegQuality: 70 });
+  check(full.imagesToJpeg === 1 && full.imagesResampled === 0, `full-size JPEG ${JSON.stringify(full)}`);
+  const strong = pdf.open(before);
+  const r = strong.compress("strong");
+  const after = strong.save();
+  check(r.imagesResampled === 1 && r.imagesToJpeg === 1 && after.length < before.length / 4, `compress strong ${JSON.stringify(r)} ${before.length} -> ${after.length}`);
+  check(pdf.open(after).pageCount === 1, "compressed reopens");
+  const lossless = pdf.open(before);
+  lossless.compress("lossless");
+  check(lossless.save().length <= before.length, "lossless never grows");
+  for (const d of [doc, big, strong, lossless]) d.close();
+}
+
 // Errors.
 throwsCode(() => pdf.open(new Uint8Array([1, 2, 3])), "not-pdf", "not a PDF");
 throwsCode(() => a.setRotation(9, 90), "no-page", "page out of range");

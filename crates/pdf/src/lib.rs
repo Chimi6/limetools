@@ -21,14 +21,23 @@
 //! assert_eq!(again.page_count(), 1);
 //! ```
 
+pub mod compress;
+pub mod content;
 pub mod cos;
 pub mod crypt;
 mod doc;
 mod draw;
 mod font;
+mod fonts;
+pub mod geom;
 mod image;
+mod interp;
+mod raster;
+mod redact;
 mod save;
+mod scrub;
 mod svg;
+mod text;
 
 pub use crypt::{Permissions, Security};
 pub use doc::{Data, Document, PageInfo, Stream, decode_text, encode_text, normalize_rotation};
@@ -37,6 +46,9 @@ pub use font::{FontId, StandardFont};
 pub use image::ImageId;
 pub use save::{Encryption, SaveOptions};
 pub use svg::{Segment, parse as parse_svg_path};
+pub use compress::{CompressOptions, CompressReport};
+pub use redact::{GLYPH_INSET, ImageMode, PathMode, RedactOptions, RedactReport};
+pub use text::{PageText, TextGlyph};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Error {

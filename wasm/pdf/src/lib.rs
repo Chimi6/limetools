@@ -20,8 +20,8 @@
 //! the pointers these return, and Rust only sees its own `Vec`s.
 
 use pdf::{
-    Blend, Color, Document, Encryption, Error, FontId, ImageId, Paint, Permissions, SaveOptions,
-    StandardFont,
+    Blend, Color, CompressOptions, Document, Encryption, Error, FontId, ImageId, ImageMode, Paint,
+    PathMode, Permissions, RedactOptions, SaveOptions, StandardFont,
 };
 use std::cell::RefCell;
 
@@ -740,6 +740,169 @@ pub extern "C" fn save(
             encrypt,
         };
         *out = d.save(&options)?;
+        Ok(out.len() as i32)
+    })
+}
+
+// ---- content: text, redaction, scrubbing, compression ---------------------
+
+/// Page `page`'s text with positions, binary in the output buffer:
+/// u32 glyph count, u32 text length (bytes), then per glyph eight f32
+/// (the quad: baseline start, baseline end, top end, top start, x then y,
+/// default user space), u32 start and u32 length in the text (UTF-16
+/// units), u32 flags (bit 0: invisible), then the text as UTF-8. All
+/// little-endian.
+#[unsafe(no_mangle)]
+pub extern "C" fn page_text(handle: u32, page: u32) -> i32 {
+    with_doc(handle, |d, _, out| {
+        let t = d.page_text(page as usize)?;
+        out.clear();
+        out.extend_from_slice(&(t.glyphs.len() as u32).to_le_bytes());
+        out.extend_from_slice(&(t.text.len() as u32).to_le_bytes());
+        for g in &t.glyphs {
+            for p in &g.quad {
+                out.extend_from_slice(&(p[0] as f32).to_le_bytes());
+                out.extend_from_slice(&(p[1] as f32).to_le_bytes());
+            }
+            out.extend_from_slice(&g.start.to_le_bytes());
+            out.extend_from_slice(&g.len.to_le_bytes());
+            out.extend_from_slice(&u32::from(g.invisible).to_le_bytes());
+        }
+        out.extend_from_slice(t.text.as_bytes());
+        Ok(out.len() as i32)
+    })
+}
+
+/// Redacts page `page` under `count` boxes read from the input buffer
+/// (x0, y0, x1, y1 as little-endian f64, default user space). `flags`:
+/// bit 0 leave the boxes unpainted, bit 1 remove every path a box
+/// touches, bit 2 remove whole images, bit 3 keep annotations. The fill
+/// is (r, g, b). The report goes to the output buffer as JSON:
+/// `{"glyphs","images","paths","annotations","forms","flatten":null|text}`.
+#[unsafe(no_mangle)]
+pub extern "C" fn redact_page(
+    handle: u32,
+    page: u32,
+    count: usize,
+    flags: u32,
+    r: f64,
+    g: f64,
+    b: f64,
+) -> i32 {
+    with_doc(handle, |d, input, out| {
+        let mut rects = Vec::with_capacity(count);
+        for k in 0..count {
+            let at = k * 32;
+            let Some(chunk) = input.get(at..at + 32) else {
+                break;
+            };
+            let v: Vec<f64> = chunk
+                .chunks_exact(8)
+                .map(|c| f64::from_le_bytes(c.try_into().expect("eight bytes")))
+                .collect();
+            rects.push(pdf::geom::Rect::new(v[0], v[1], v[2], v[3]));
+        }
+        let options = RedactOptions {
+            fill: (flags & 1 == 0).then(|| Color::rgb(r, g, b)),
+            paths: if flags & 2 != 0 {
+                PathMode::Touched
+            } else {
+                PathMode::Covered
+            },
+            images: if flags & 4 != 0 {
+                ImageMode::Remove
+            } else {
+                ImageMode::Pixels
+            },
+            annotations: flags & 8 == 0,
+        };
+        let report = d.redact_page(page as usize, &rects, &options)?;
+        out.clear();
+        out.push(b'{');
+        for (k, (key, v)) in [
+            ("glyphs", report.glyphs),
+            ("images", report.images),
+            ("paths", report.paths),
+            ("annotations", report.annotations),
+            ("forms", report.forms),
+        ]
+        .iter()
+        .enumerate()
+        {
+            if k > 0 {
+                out.push(b',');
+            }
+            json_string(out, key);
+            out.push(b':');
+            pdf::cos::write::write_integer(out, *v as i64);
+        }
+        out.extend_from_slice(b",\"flatten\":");
+        match &report.flatten {
+            Some(reason) => json_string(out, reason),
+            None => out.extend_from_slice(b"null"),
+        }
+        out.push(b'}');
+        Ok(out.len() as i32)
+    })
+}
+
+/// Replaces the terms (the first `len` input bytes, one term a line) in
+/// every text string and XMP packet with the `replacement_len` bytes that
+/// follow. Returns how many strings changed.
+#[unsafe(no_mangle)]
+pub extern "C" fn scrub_text(handle: u32, len: usize, replacement_len: usize) -> i32 {
+    with_doc(handle, |d, input, _| {
+        let terms: Vec<String> = text(input, len).lines().map(str::to_string).collect();
+        let end = (len + replacement_len).min(input.len());
+        let replacement = String::from_utf8_lossy(&input[len.min(end)..end]).into_owned();
+        Ok(d.scrub_text(&terms, &replacement) as i32)
+    })
+}
+
+/// Compresses the document in place. `quality` 1 to 100 stores
+/// photographic images as JPEG (0: lossless only); `max_dpi` > 0
+/// resamples images above `threshold` times it. `flags`: bit 0 skip
+/// stream recompression, bit 1 skip duplicate merging, bit 2 keep unused
+/// resources, bit 3 keep thumbnails and private data. The report goes to
+/// the output buffer as JSON.
+#[unsafe(no_mangle)]
+pub extern "C" fn compress(handle: u32, quality: u32, max_dpi: f64, threshold: f64, flags: u32) -> i32 {
+    with_doc(handle, |d, _, out| {
+        let options = CompressOptions {
+            jpeg_quality: (quality > 0).then(|| quality.min(100) as u8),
+            max_dpi: (max_dpi > 0.0).then_some(max_dpi),
+            threshold: if threshold > 0.0 { threshold } else { 1.5 },
+            recompress_streams: flags & 1 == 0,
+            merge_duplicates: flags & 2 == 0,
+            drop_unused: flags & 4 == 0,
+            strip: flags & 8 == 0,
+        };
+        let r = d.compress(&options);
+        out.clear();
+        out.push(b'{');
+        for (k, (key, v)) in [
+            ("images", r.images as u64),
+            ("imagesResampled", r.images_resampled as u64),
+            ("imagesToJpeg", r.images_to_jpeg as u64),
+            ("streams", r.streams as u64),
+            ("duplicates", r.duplicates as u64),
+            ("resourcesDropped", r.resources_dropped as u64),
+            ("imageBytesBefore", r.image_bytes_before),
+            ("imageBytesAfter", r.image_bytes_after),
+            ("streamBytesBefore", r.stream_bytes_before),
+            ("streamBytesAfter", r.stream_bytes_after),
+        ]
+        .iter()
+        .enumerate()
+        {
+            if k > 0 {
+                out.push(b',');
+            }
+            json_string(out, key);
+            out.push(b':');
+            pdf::cos::write::write_integer(out, *v as i64);
+        }
+        out.push(b'}');
         Ok(out.len() as i32)
     })
 }
