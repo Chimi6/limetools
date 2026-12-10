@@ -15,6 +15,12 @@ AIM Codabar specification); they are facts of the symbologies, written out
 here and checked against an independent decoder (zxing-cpp, at test time
 only).
 
+crates/imagefx: written from scratch. The GIF format follows the GIF89a
+specification (CompuServe, 1990) and the NETSCAPE2.0 looping extension.
+bench/gif/compare.mjs runs FFmpeg, ImageMagick, gifenc, gifski and
+gifsicle at test time, when installed, for a comparison; none of them is
+part of this repository or of any release.
+
 bench/compare.py downloads zxing-cpp's sample images (Apache License 2.0,
 Copyright the ZXing and zxing-cpp authors) at test time for a comparison.
 They are not part of this repository or of any release.

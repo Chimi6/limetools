@@ -1,0 +1,35 @@
+[package]
+name = "limetools-imagefx"
+version = "0.1.0"
+description = "Colour quantisation, dithering and a streaming animated-GIF encoder, written from scratch"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+keywords = ["gif", "quantization", "dithering", "wasm", "no_std"]
+categories = ["multimedia::images", "multimedia::encoding", "no-std", "wasm"]
+publish = false
+
+[lib]
+name = "imagefx"
+
+[features]
+# A test-only GIF decoder, quality metrics and synthetic images. Never part
+# of the shipped module.
+testkit = []
+
+[dev-dependencies]
+# The crate itself with the test kit, for the integration tests.
+limetools-imagefx = { path = ".", features = ["testkit"] }
+
+[lints]
+workspace = true
+
+[[example]]
+name = "gifbench"
+required-features = ["testkit"]
+
+[[example]]
+name = "gifdecode"
+required-features = ["testkit"]

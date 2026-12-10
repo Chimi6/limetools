@@ -1,0 +1,20 @@
+[package]
+name = "limetools-imagefx-wasm"
+version = "0.1.0"
+description = "The imagefx module as a dependency-free WebAssembly module"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish = false
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+imagefx = { package = "limetools-imagefx", path = "../../crates/imagefx" }
+
+[lints.rust]
+# The exports' `#[unsafe(no_mangle)]` is what this allows; there is no
+# `unsafe` block.
+unsafe_code = "allow"
