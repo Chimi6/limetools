@@ -7,6 +7,31 @@ cut from. Every change a user can see adds a line under Unreleased.
 
 ## [Unreleased]
 
+## [hash 0.1.0] - 2026-12-10
+
+The third module: MD5, SHA-1, SHA-224, SHA-256, SHA-384, SHA-512 and
+CRC-32 written from scratch in Rust, as a 25 KB WebAssembly module (9.4 KB
+brotli) with a dependency-free JavaScript loader. Made for checking a
+download against its published checksum in the browser.
+
+### Added
+
+- Streaming hashers for all seven algorithms, and one hasher running any
+  set of them over a single pass of the data; one-shot `digest` and
+  `digestAll`.
+- `hash.js`: `load`, `create(name | names)` with `update`, `digest`,
+  `free`, and the zero-copy `input(n)`/`commit(k)` that writes straight
+  into the module's buffer; strings hashed as UTF-8; `hex`.
+- Speed (64 MB in 1 MiB updates, Firefox 162): MD5 842, SHA-1 727, SHA-256
+  358, SHA-512 516, CRC-32 2560 MB/s, five to nine times LimeKit's former
+  TypeScript hashers; all five SHA/MD5 digests in one pass at 106 MB/s.
+- Tested against RFC 1321 and the FIPS 180 examples, one million `a`s,
+  every length across the block boundaries in any chunking, length fields
+  past 2^32 and 2^61 bytes, and node:crypto over random data and Monte
+  Carlo chains (`wasm/hash/smoke.mjs`, in CI).
+- Release zip with `hash.wasm`, `hash.js`, a demo page, the README,
+  `LICENSE`, `LICENSING.md`, `NOTICE` and `SHA256SUMS`.
+
 ## [imagefx 0.1.0] - 2026-12-10
 
 The second module: colour quantisation, dithering and a streaming

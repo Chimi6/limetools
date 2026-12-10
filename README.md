@@ -21,6 +21,7 @@ smaller, more robust. Nothing is wrapped or vendored.
 |---|---|--:|---|
 | [`imagefx`](crates/imagefx/README.md) | Palette quantisation (Oklab), five dithering methods and a streaming animated-GIF encoder that writes only what changes: a 5 s 480x270 clip in about 0.6 s, up to 26% smaller than FFmpeg's palettegen/paletteuse at higher quality | 30 KB | 0.1.0 |
 | [`barcode`](crates/barcode/README.md) | Reads EAN-13, EAN-8, UPC-A, UPC-E, Code 128, Code 39, ITF and Codabar from RGBA pixels: any angle, blur, poor light, several per image; a 1280x720 camera frame in 3 to 7 ms | 29 KB | 0.1.0 |
+| [`hash`](crates/hash/README.md) | MD5, SHA-1, SHA-224/256, SHA-384/512 and CRC-32, streaming, several algorithms over one pass; 2 to 9 times LimeKit's former TypeScript hashers (MD5 842, SHA-256 358, SHA-512 516 MB/s in Firefox) | 11 KB | 0.1.0 |
 
 Next on the list (`docs/ROADMAP.md`): QR decoding, a barcode encoder,
 pixel-art upscalers (xBRZ, hqx, scale2x) and RotSprite rotation, fast image

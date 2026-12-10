@@ -18,6 +18,11 @@ matters to a browser tool: speed, size, robustness.
   Video to GIF and GIF Maker (off FFmpeg); palette-exact GIFs for Pixel
   Studio later.
 
+- **hash 0.1.0**: MD5, SHA-1, SHA-224/256, SHA-384/512 and CRC-32,
+  streaming and several in one pass. For LimeKit's Hash Generator.
+  Candidates for a 0.2 if a tool needs them: xxHash64 and BLAKE3 (BLAKE3
+  is the one hash here SIMD would speed up a lot), SHA-512/256, SHA-3.
+
 ## Next
 
 1. **qr**: QR code decoding (finder patterns, perspective sampling,
