@@ -1,0 +1,21 @@
+[package]
+name = "limetools-audio-wasm"
+version = "0.1.0"
+description = "The audio module as a dependency-free WebAssembly module"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish = false
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+audio = { package = "limetools-audio", path = "../../crates/audio" }
+
+[lints.rust]
+# The export layer hands the host pointers into the module's own buffers;
+# the one `unsafe` use is reading a byte string the host wrote, and it says
+# why it holds.
+unsafe_code = "allow"

@@ -26,6 +26,15 @@ panic = "abort"
 strip = true
 opt-level = "s"
 
+# audio is DSP loops that LLVM only unrolls and vectorises fully at 3:
+# measured 1.5 to 5 times faster than "s" for a few kB more
+# (wasm/audio/README.md, "Size and speed").
+[profile.release.package.limetools-audio]
+opt-level = 3
+
+[profile.release.package.limetools-audio-wasm]
+opt-level = 3
+
 # The test-time tools (examples, benches) want speed with debug asserts off.
 [profile.bench]
 inherits = "release"

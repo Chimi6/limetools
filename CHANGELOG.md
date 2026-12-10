@@ -7,6 +7,49 @@ cut from. Every change a user can see adds a line under Unreleased.
 
 ## [Unreleased]
 
+## [audio 0.1.0] - 2026-12-10
+
+Audio DSP written from scratch in Rust, as a 147 KB
+WebAssembly module (56 KB gzipped, 48 KB brotli) with SIMD128 and a
+dependency-free JavaScript loader. Made to take LimeKit's Audio Speed and
+Audio Volume tools off a 10 MB FFmpeg download, and for its Audio Studio.
+
+### Added
+
+- Pitch-preserving time-stretch from 0.25× to 4×, two ways: WSOLA (the
+  default: one offset search for all channels, normalised correlation,
+  coarse-to-fine, attack-aware when speeding up) and a phase vocoder
+  (peak-locked phases with group-delay integration, onset phase reset,
+  channel-coherent rotation). Exact output lengths. Three minutes of
+  stereo to 1.5× in 0.1 s (WSOLA) or 0.5 s (vocoder) in Firefox.
+- Pitch shift (0.25 to 4 as a ratio) by stretch plus resample, at any speed.
+- Sample-rate conversion: polyphase Kaiser-windowed sinc, exact phases for
+  rational ratios, "high" (120 dB) and "fast" (90 dB) presets.
+- ITU-R BS.1770-4 / EBU R128 meter: momentary, short-term (every 10 ms
+  internally, every 100 ms as series), integrated, loudness range
+  (Tech 3342), sample peak and 4× true peak; channel weights for 5.0/5.1.
+  Within ±0.1 LU of the Tech 3341 signals and 0.04 LU of FFmpeg's ebur128
+  on real files.
+- A look-ahead true-peak limiter (linked, click-free ramps, aligned
+  output), and normalisation to a target LUFS under a true-peak ceiling as
+  a static gain plus that limiter.
+- Gain, fades (linear, equal-power, S-curve, exponential, logarithmic),
+  and waveform peaks (exact bins, or a streaming mipmap pyramid).
+- Every processor streams (push chunks, then flush), planar or
+  interleaved, with a zero-copy path into and out of the module's memory.
+- `audio.js`: `AudioEngine.load`, whole-signal `stretch`, `resample`,
+  `loudness`, `normalize`, `limit`, `fade`, `peaks`, and streaming
+  `stretcher`, `resampler`, `limiter`, `fader`, `meter`, `peakBuilder`.
+- `bench/audio_compare.py`: the comparison with FFmpeg's atempo,
+  rubberband, ebur128, loudnorm, swresample and soxr (test time only).
+
+### Changed (workspace)
+
+- `scripts/check-wasm.sh` reads an optional `wasm/<module>/rustflags`
+  (the audio module's is `-C target-feature=+simd128`).
+- `opt-level = 3` for the audio crates (measured 1.4 to 6 times faster
+  than `"s"` for 2 KB brotli).
+
 ## [pdf 0.1.0] - 2026-12-10
 
 PDF editing in the browser, to replace pdf-lib in LimeKit's PDF tools: a

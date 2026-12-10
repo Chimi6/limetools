@@ -32,6 +32,17 @@ written out here. OpenSSL, the Linux kernel, RustCrypto and Intel's papers
 on SHA-1 and SHA-256 were studied for their approaches (crates/hash
 README, "Credits"); no code was taken from them.
 
+crates/audio: the K-weighting filter coefficients are the ones ITU-R
+BS.1770-4 gives for 48 kHz, used as published; the gating constants,
+channel weights and test-signal descriptions are those of BS.1770-4,
+EBU R128, EBU Tech 3341 and Tech 3342. The JavaScript WSOLA in
+wasm/audio/bench.js is LimeKit's own 2026 spike (same owner, AGPL),
+kept only as a benchmark baseline.
+
+bench/audio_compare.py runs FFmpeg (LGPL/GPL) at test time, if it is
+installed, as a reference; FFmpeg is not part of this repository or of
+any release.
+
 bench/compare.py downloads zxing-cpp's sample images (Apache License 2.0,
 Copyright the ZXing and zxing-cpp authors) at test time for a comparison,
 and fetches and builds quirc (ISC License, Copyright Daniel Beer) and
