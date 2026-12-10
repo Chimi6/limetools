@@ -79,3 +79,19 @@ jobs:
         env:
           RUSTFLAGS: "-D warnings -C target-feature=+simd128"
       - run: ./scripts/check-wasm.sh
+
+  pdf-corpus:
+    name: pdf corpus (round trips, qpdf --check, pdftotext)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - run: sudo apt-get update && sudo apt-get install -y qpdf poppler-utils
+      # pdf.js and qpdf test files, pinned by commit (bench/pdf/corpus.txt);
+      # fetched, never committed.
+      - run: ./scripts/pdf-corpus.sh
+      - run: cargo test --release -p limetools-pdf --test corpus -- --nocapture
+      - run: cargo build --release -p limetools-pdf --example roundtrip
+      # Every fourth file through qpdf and poppler (all of them locally).
+      - run: python3 bench/pdf/check.py --every=4

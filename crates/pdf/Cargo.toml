@@ -1,0 +1,28 @@
+[package]
+name = "limetools-pdf"
+version = "0.1.0"
+description = "PDF editing (load, save, page operations, drawing, metadata, encryption) on Sublime's PDF object model"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+keywords = ["pdf", "wasm"]
+categories = ["encoding", "wasm"]
+publish = false
+
+[lib]
+name = "pdf"
+
+[dependencies]
+# The owner's own converter, pinned by tag: its PDF object parser, stream
+# filters, DEFLATE, TrueType/CFF subsetter, PNG and JPEG readers and the
+# core-font tables. See crates/pdf/README.md, "Sublime". From Sublime
+# 1.2.0 on: `default-features = false, features = ["pdf"]` (only the PDF
+# family is compiled), then its stable `sublime::pdf` facade.
+# MD5 and SHA-2 for the security handler: the workspace's own hash module.
+hash = { package = "limetools-hash", path = "../hash" }
+sublime = { git = "https://github.com/Chimi6/Sublime", tag = "v1.1.4" }
+
+[lints]
+workspace = true
