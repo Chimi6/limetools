@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# Builds a module's release zip in dist/: <module>.wasm, <module>.js, the
+# Builds a module's release zip in dist/: <module>.wasm, <module>.js (or,
+# for a module with its own wasm/<m>/build.sh, the files it lists), the
 # module's README and demo page, LICENSE, LICENSING.md, NOTICE and a
 # SHA256SUMS of those,
 # as dist/<module>-<version>-wasm.zip, plus dist/SHA256SUMS of the zip.
@@ -15,8 +16,16 @@ name="${module}-${version}-wasm"
 rm -rf "dist/${name}" "dist/${name}.zip"
 mkdir -p "dist/${name}"
 package="limetools-${module}-wasm"
-cp "target/wasm32-unknown-unknown/release/${package//-/_}.wasm" "dist/${name}/${module}.wasm"
-cp "wasm/${module}/${module}.js" "wasm/${module}/README.md" "dist/${name}/"
+if [ -f "target/${module}/artifacts.txt" ] && [ -x "wasm/${module}/build.sh" ]; then
+  # A module with its own build lists its files ("source name" lines).
+  while read -r src dest; do
+    [ -n "$src" ] && cp "$src" "dist/${name}/${dest}"
+  done < "target/${module}/artifacts.txt"
+else
+  cp "target/wasm32-unknown-unknown/release/${package//-/_}.wasm" "dist/${name}/${module}.wasm"
+  cp "wasm/${module}/${module}.js" "dist/${name}/"
+fi
+cp "wasm/${module}/README.md" "dist/${name}/"
 if [ -f "wasm/${module}/index.html" ]; then cp "wasm/${module}/index.html" "dist/${name}/"; fi
 cp LICENSE LICENSING.md NOTICE "dist/${name}/"
 (cd "dist/${name}" && sha256sum -- * > SHA256SUMS)

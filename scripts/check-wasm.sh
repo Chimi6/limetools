@@ -1,7 +1,10 @@
 #!/usr/bin/env bash
 # Builds every module in wasm/ for wasm32, runs its smoke test under node,
 # and fails when a module is larger than the byte count in its
-# `size-budget` file. Usage: scripts/check-wasm.sh [module...]
+# `size-budget` file. A module with its own `wasm/<m>/build.sh` (several
+# builds, other targets) is built by that script instead, which does the
+# same checks and lists its release files in target/<m>/artifacts.txt.
+# Usage: scripts/check-wasm.sh [module...]
 set -euo pipefail
 cd "$(dirname "$0")/.."
 modules=("$@")
@@ -19,6 +22,10 @@ if [ -n "${RUSTFLAGS:-}" ]; then
 fi
 failed=0
 for m in "${modules[@]}"; do
+  if [ -x "wasm/${m}/build.sh" ]; then
+    CARGO_ENCODED_RUSTFLAGS="$flags" "wasm/${m}/build.sh" || failed=1
+    continue
+  fi
   package="limetools-${m}-wasm"
   CARGO_ENCODED_RUSTFLAGS="$flags" \
     cargo build --release --quiet --target wasm32-unknown-unknown -p "$package"
