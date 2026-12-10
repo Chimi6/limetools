@@ -222,7 +222,12 @@ pub fn disjoint_union(rects: &[Rect]) -> Vec<Rect> {
             {
                 prev.x1 = b;
             } else {
-                strips.push(Rect { x0: a, y0, x1: b, y1 });
+                strips.push(Rect {
+                    x0: a,
+                    y0,
+                    x1: b,
+                    y1,
+                });
             }
         }
     }
@@ -248,15 +253,24 @@ mod tests {
         // A diamond whose bounding box overlaps the square's corner but
         // which does not.
         let q = [[12.0, 5.0], [17.0, 10.0], [12.0, 15.0], [7.0, 10.0]];
-        assert!(!quad_meets_rect(&[[11.0, 12.0], [14.0, 9.0], [17.0, 12.0], [14.0, 15.0]], &r));
+        assert!(!quad_meets_rect(
+            &[[11.0, 12.0], [14.0, 9.0], [17.0, 12.0], [14.0, 15.0]],
+            &r
+        ));
         assert!(quad_meets_rect(&q, &r));
         // Touching edges is not overlap.
-        assert!(!quad_meets_rect(&Rect::new(10.0, 0.0, 20.0, 10.0).corners(), &r));
+        assert!(!quad_meets_rect(
+            &Rect::new(10.0, 0.0, 20.0, 10.0).corners(),
+            &r
+        ));
     }
 
     #[test]
     fn union_has_no_overlaps() {
-        let u = disjoint_union(&[Rect::new(0.0, 0.0, 10.0, 10.0), Rect::new(5.0, 5.0, 15.0, 15.0)]);
+        let u = disjoint_union(&[
+            Rect::new(0.0, 0.0, 10.0, 10.0),
+            Rect::new(5.0, 5.0, 15.0, 15.0),
+        ]);
         let area: f64 = u.iter().map(|r| (r.x1 - r.x0) * (r.y1 - r.y0)).sum();
         assert!((area - 175.0).abs() < 1e-9);
         for (i, a) in u.iter().enumerate() {

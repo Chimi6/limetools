@@ -71,12 +71,11 @@ pub enum Event {
     /// A form XObject; `matrix` maps form space onto the page.
     Form {
         op: usize,
-        name: Vec<u8>,
         number: u32,
         matrix: Matrix,
     },
     /// `sh`: a shading painted over the clip.
-    Shade { op: usize },
+    Shade,
 }
 
 #[derive(Clone)]
@@ -194,7 +193,11 @@ pub fn run(
             }
             b"cs" | b"CS" => {}
             b"scn" | b"SCN" => {
-                let name = op.operands.last().and_then(Object::as_name).map(<[u8]>::to_vec);
+                let name = op
+                    .operands
+                    .last()
+                    .and_then(Object::as_name)
+                    .map(<[u8]>::to_vec);
                 // Only a tiling pattern can hold text or images.
                 let name = name.filter(|n| {
                     matches!(pattern_resources.get(n).map(|o| doc.resolve(o)),
@@ -345,26 +348,26 @@ pub fn run(
             }
             b"Do" => {
                 let Some(name) = op.name() else { continue };
-                let found = xobjects
-                    .entry(name.to_vec())
-                    .or_insert_with(|| match xobject_resources.get(name) {
-                        Some(Object::Reference(n, _)) => {
-                            let n = *n;
-                            let subtype = doc
-                                .dict(n)
-                                .and_then(|d| d.get(b"Subtype"))
-                                .and_then(Object::as_name)
-                                .map(<[u8]>::to_vec);
-                            match subtype.as_deref() {
-                                Some(b"Image") => Some((n, true)),
-                                Some(b"Form") => Some((n, false)),
-                                _ => None,
+                let found =
+                    xobjects.entry(name.to_vec()).or_insert_with(|| {
+                        match xobject_resources.get(name) {
+                            Some(Object::Reference(n, _)) => {
+                                let n = *n;
+                                let subtype = doc
+                                    .dict(n)
+                                    .and_then(|d| d.get(b"Subtype"))
+                                    .and_then(Object::as_name)
+                                    .map(<[u8]>::to_vec);
+                                match subtype.as_deref() {
+                                    Some(b"Image") => Some((n, true)),
+                                    Some(b"Form") => Some((n, false)),
+                                    _ => None,
+                                }
                             }
+                            _ => None,
                         }
-                        _ => None,
-                    })
-                    .clone();
-                match found {
+                    });
+                match *found {
                     Some((n, true)) => events.push(Event::Image {
                         op: index,
                         name: Some(name.to_vec()),
@@ -372,16 +375,17 @@ pub fn run(
                         matrix: state.ctm,
                     }),
                     Some((n, false)) => {
-                        let form_matrix = match doc.dict(n).and_then(|d| d.get(b"Matrix")).cloned() {
+                        let form_matrix = match doc.dict(n).and_then(|d| d.get(b"Matrix")).cloned()
+                        {
                             Some(Object::Array(m)) if m.len() == 6 => {
-                                let v: Vec<f64> = m.iter().map(|x| x.as_number().unwrap_or(0.0)).collect();
+                                let v: Vec<f64> =
+                                    m.iter().map(|x| x.as_number().unwrap_or(0.0)).collect();
                                 [v[0], v[1], v[2], v[3], v[4], v[5]]
                             }
                             _ => IDENTITY,
                         };
                         events.push(Event::Form {
                             op: index,
-                            name: name.to_vec(),
                             number: n,
                             matrix: multiply(&form_matrix, &state.ctm),
                         });
@@ -395,7 +399,7 @@ pub fn run(
                 number: None,
                 matrix: state.ctm,
             }),
-            b"sh" => events.push(Event::Shade { op: index }),
+            b"sh" => events.push(Event::Shade),
             b"BDC" | b"BMC" => {
                 if marks.len() < 256 {
                     marks.push((o == b"BDC").then_some(index));
@@ -445,7 +449,8 @@ fn show(font: &TextFont, state: &State, tm: &mut Matrix, parts: &[Object]) -> Ve
                     let w0 = font.advance(code.code);
                     let (quad, advance, shift) = if font.vertical {
                         let (w1, vx, vy) = font.vertical_metrics(code.code);
-                        let quad = quad_of(&trm, -vx, -vy + font.descent, -vx + w0, -vy + font.ascent);
+                        let quad =
+                            quad_of(&trm, -vx, -vy + font.descent, -vx + w0, -vy + font.ascent);
                         let ty = w1 * size + state.char_spacing + word;
                         let shift = -(w1 * 1000.0 + (state.char_spacing + word) * 1000.0 / size);
                         (quad, [0.0, ty], shift)
@@ -469,7 +474,11 @@ fn show(font: &TextFont, state: &State, tm: &mut Matrix, parts: &[Object]) -> Ve
             other => {
                 let n = other.as_number().unwrap_or(0.0);
                 let d = -n / 1000.0 * size;
-                let advance = if font.vertical { [0.0, d] } else { [d * h, 0.0] };
+                let advance = if font.vertical {
+                    [0.0, d]
+                } else {
+                    [d * h, 0.0]
+                };
                 *tm = multiply(&[1.0, 0.0, 0.0, 1.0, advance[0], advance[1]], tm);
             }
         }
@@ -505,18 +514,4 @@ pub fn page_content(doc: &mut Document, page: u32) -> Option<Vec<u8>> {
         }
     }
     Some(out)
-}
-
-/// The page's transform from default user space to the page as shown
-/// (crop box origin at the top left, y down, rotation applied), in
-/// points, and the shown width and height.
-pub fn view_matrix(crop: [f64; 4], rotation: i32) -> (Matrix, f64, f64) {
-    let (x0, y0, x1, y1) = (crop[0], crop[1], crop[2], crop[3]);
-    let (w, h) = (x1 - x0, y1 - y0);
-    match rotation {
-        90 => ([0.0, 1.0, 1.0, 0.0, -y0, -x0], h, w),
-        180 => ([-1.0, 0.0, 0.0, 1.0, x1, -y0], w, h),
-        270 => ([0.0, -1.0, -1.0, 0.0, y1, x1], h, w),
-        _ => ([1.0, 0.0, 0.0, -1.0, -x0, y1], w, h),
-    }
 }

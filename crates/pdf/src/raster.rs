@@ -38,7 +38,11 @@ pub enum Space {
     Cmyk,
     Lab,
     /// Indexed: the base's component count and the palette.
-    Indexed { base: usize, hival: usize, palette: Vec<u8> },
+    Indexed {
+        base: usize,
+        hival: usize,
+        palette: Vec<u8>,
+    },
     /// Separation, DeviceN and others: n components.
     Other(usize),
     /// A stencil mask (ImageMask true).
@@ -127,10 +131,15 @@ fn space_from(doc: &mut Document, cs: &Object, depth: u32) -> Result<Space, Why>
                 }
                 b"Separation" => Ok(Space::Other(1)),
                 b"DeviceN" => Ok(Space::Other(
-                    items.get(1).and_then(Object::as_array).map_or(1, <[Object]>::len),
+                    items
+                        .get(1)
+                        .and_then(Object::as_array)
+                        .map_or(1, <[Object]>::len),
                 )),
                 _ => match items.first() {
-                    Some(first @ Object::Name(_)) if items.len() == 1 => space_from(doc, first, depth + 1),
+                    Some(first @ Object::Name(_)) if items.len() == 1 => {
+                        space_from(doc, first, depth + 1)
+                    }
                     _ => Err("colour space".into()),
                 },
             }
@@ -142,14 +151,19 @@ fn space_from(doc: &mut Document, cs: &Object, depth: u32) -> Result<Space, Why>
 fn filter_names(d: &Dictionary) -> Vec<Vec<u8>> {
     match d.get(b"Filter") {
         Some(Object::Name(n)) => vec![n.clone()],
-        Some(Object::Array(items)) => items.iter().filter_map(|i| i.as_name().map(<[u8]>::to_vec)).collect(),
+        Some(Object::Array(items)) => items
+            .iter()
+            .filter_map(|i| i.as_name().map(<[u8]>::to_vec))
+            .collect(),
         _ => Vec::new(),
     }
 }
 
 /// Whether the image's data is a JPEG (its last filter is DCT).
 pub fn is_jpeg(d: &Dictionary) -> bool {
-    filter_names(d).last().is_some_and(|f| f == b"DCTDecode" || f == b"DCT")
+    filter_names(d)
+        .last()
+        .is_some_and(|f| f == b"DCTDecode" || f == b"DCT")
 }
 
 /// Removes Exif segments from a JPEG: PDF viewers ignore its orientation,
@@ -211,7 +225,8 @@ pub fn decode(doc: &mut Document, d: &Dictionary, raw: &[u8]) -> Result<Raster, 
         if !matches!(space, Space::Gray | Space::Rgb) {
             return Err("CMYK JPEG images".into());
         }
-        let (image, _) = sublime::io::jpeg::reader::read_jpeg(&without_exif(&data)).map_err(|e| e.0)?;
+        let (image, _) =
+            sublime::io::jpeg::reader::read_jpeg(&without_exif(&data)).map_err(|e| e.0)?;
         if image.width as usize != width || image.height as usize != height {
             return Err("JPEG size differs from the image's".into());
         }
@@ -222,7 +237,11 @@ pub fn decode(doc: &mut Document, d: &Dictionary, raw: &[u8]) -> Result<Raster, 
         let samples = match image.color {
             ColorType::Gray | ColorType::Rgb => image.pixels,
             ColorType::GrayAlpha => image.pixels.chunks_exact(2).map(|p| p[0]).collect(),
-            ColorType::Rgba => image.pixels.chunks_exact(4).flat_map(|p| [p[0], p[1], p[2]]).collect(),
+            ColorType::Rgba => image
+                .pixels
+                .chunks_exact(4)
+                .flat_map(|p| [p[0], p[1], p[2]])
+                .collect(),
         };
         return Ok(Raster {
             width,
@@ -314,7 +333,11 @@ pub fn black(r: &Raster, decode: Option<&[f64]>) -> Vec<u8> {
             let inverted = decode.is_some_and(|d| d.len() >= 2 && d[0] > d[1]);
             return vec![if inverted { 0 } else { 1 }];
         }
-        Space::Indexed { base, hival, palette } => {
+        Space::Indexed {
+            base,
+            hival,
+            palette,
+        } => {
             // The darkest palette entry.
             let mut best = (f64::NEG_INFINITY, 0usize);
             for i in 0..=*hival {
@@ -352,7 +375,11 @@ pub fn black(r: &Raster, decode: Option<&[f64]>) -> Vec<u8> {
     want.iter()
         .zip(&ranges)
         .map(|(c, (lo, hi))| {
-            let t = if (hi - lo).abs() < 1e-12 { 0.0 } else { (c - lo) / (hi - lo) };
+            let t = if (hi - lo).abs() < 1e-12 {
+                0.0
+            } else {
+                (c - lo) / (hi - lo)
+            };
             (t.clamp(0.0, 1.0) * max).round() as u8
         })
         .collect()
@@ -447,9 +474,15 @@ fn mitchell(x: f32) -> f32 {
     let x = x.abs();
     let (b, c) = (1.0 / 3.0, 1.0 / 3.0);
     if x < 1.0 {
-        ((12.0 - 9.0 * b - 6.0 * c) * x * x * x + (-18.0 + 12.0 * b + 6.0 * c) * x * x + (6.0 - 2.0 * b)) / 6.0
+        ((12.0 - 9.0 * b - 6.0 * c) * x * x * x
+            + (-18.0 + 12.0 * b + 6.0 * c) * x * x
+            + (6.0 - 2.0 * b))
+            / 6.0
     } else if x < 2.0 {
-        ((-b - 6.0 * c) * x * x * x + (6.0 * b + 30.0 * c) * x * x + (-12.0 * b - 48.0 * c) * x + (8.0 * b + 24.0 * c))
+        ((-b - 6.0 * c) * x * x * x
+            + (6.0 * b + 30.0 * c) * x * x
+            + (-12.0 * b - 48.0 * c) * x
+            + (8.0 * b + 24.0 * c))
             / 6.0
     } else {
         0.0
@@ -500,7 +533,11 @@ pub fn flate_rows(data: &[u8], row: usize, bpp: usize, effort: Level) -> (Vec<u8
     let mut best = vec![0u8; row];
     for y in 0..rows {
         let cur = &data[y * row..(y + 1) * row];
-        let prev = if y == 0 { &zero[..] } else { &data[(y - 1) * row..y * row] };
+        let prev = if y == 0 {
+            &zero[..]
+        } else {
+            &data[(y - 1) * row..y * row]
+        };
         let mut best_score = u64::MAX;
         let mut best_type = 0u8;
         for t in 0..5u8 {
@@ -517,7 +554,10 @@ pub fn flate_rows(data: &[u8], row: usize, bpp: usize, effort: Level) -> (Vec<u8
                 };
                 candidate[i] = cur[i].wrapping_sub(p);
             }
-            let score: u64 = candidate.iter().map(|&v| u64::from((v as i8).unsigned_abs())).sum();
+            let score: u64 = candidate
+                .iter()
+                .map(|&v| u64::from((v as i8).unsigned_abs()))
+                .sum();
             if score < best_score {
                 best_score = score;
                 best_type = t;
@@ -532,7 +572,11 @@ pub fn flate_rows(data: &[u8], row: usize, bpp: usize, effort: Level) -> (Vec<u8
 
 fn paeth(a: u8, b: u8, c: u8) -> u8 {
     let p = i16::from(a) + i16::from(b) - i16::from(c);
-    let (pa, pb, pc) = ((p - i16::from(a)).abs(), (p - i16::from(b)).abs(), (p - i16::from(c)).abs());
+    let (pa, pb, pc) = (
+        (p - i16::from(a)).abs(),
+        (p - i16::from(b)).abs(),
+        (p - i16::from(c)).abs(),
+    );
     if pa <= pb && pa <= pc {
         a
     } else if pb <= pc {
@@ -603,7 +647,11 @@ pub fn encode_jpeg(r: &Raster, d: &mut Dictionary, quality: u8) -> Option<Vec<u8
     let image = Image {
         width: r.width as u32,
         height: r.height as u32,
-        color: if r.comps == 1 { ColorType::Gray } else { ColorType::Rgb },
+        color: if r.comps == 1 {
+            ColorType::Gray
+        } else {
+            ColorType::Rgb
+        },
         pixels: r.samples.clone(),
     };
     let mut out = Vec::new();

@@ -130,7 +130,9 @@ impl PageText {
         for (i, g) in self.glyphs.iter().enumerate() {
             let s = (g.start as usize).min(units.len());
             let e = (s + g.len as usize).min(units.len());
-            for c in char::decode_utf16(units[s..e].iter().copied()).map(|c| c.unwrap_or('\u{fffd}')) {
+            for c in
+                char::decode_utf16(units[s..e].iter().copied()).map(|c| c.unwrap_or('\u{fffd}'))
+            {
                 if c.is_whitespace() {
                     continue;
                 }
@@ -226,7 +228,8 @@ fn assemble(raw: Vec<(String, Quad, bool, f64)>) -> PageText {
             invisible,
         });
         units += len;
-        let ends_space = text.ends_with(char::is_whitespace) || (text.is_empty() && previous.is_some_and(|p| p.2));
+        let ends_space = text.ends_with(char::is_whitespace)
+            || (text.is_empty() && previous.is_some_and(|p| p.2));
         out.text.push_str(&text);
         previous = Some((quad, size, ends_space));
     }
@@ -243,10 +246,30 @@ mod tests {
         let mut doc = Document::new();
         let page = doc.insert_page(0, 300.0, 200.0);
         let font = doc.standard_font(StandardFont::Helvetica);
-        doc.draw_text(page, "Hello world", font, 20.0, 10.0, 100.0, 0.0, crate::Color::BLACK, 1.0)
-            .unwrap();
-        doc.draw_text(page, "Second", font, 10.0, 10.0, 50.0, 0.0, crate::Color::BLACK, 1.0)
-            .unwrap();
+        doc.draw_text(
+            page,
+            "Hello world",
+            font,
+            20.0,
+            10.0,
+            100.0,
+            0.0,
+            crate::Color::BLACK,
+            1.0,
+        )
+        .unwrap();
+        doc.draw_text(
+            page,
+            "Second",
+            font,
+            10.0,
+            10.0,
+            50.0,
+            0.0,
+            crate::Color::BLACK,
+            1.0,
+        )
+        .unwrap();
         let bytes = doc.save(&SaveOptions::default()).unwrap();
         let mut doc = Document::open(bytes, "").unwrap();
         let t = doc.page_text(0).unwrap();

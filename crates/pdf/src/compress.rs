@@ -54,7 +54,8 @@ pub struct CompressOptions {
     /// page shows them) down to it; None keeps their size.
     pub max_dpi: Option<f64>,
     /// Only images above `max_dpi` times this are resampled (Ghostscript
-    /// uses 1.5).
+    /// uses 1.5; the presets 1.2, so a 200 dpi scan does come down to
+    /// 150).
     pub threshold: f64,
     /// Deflate streams again with the slowest search.
     pub recompress_streams: bool,
@@ -70,7 +71,7 @@ impl CompressOptions {
         CompressOptions {
             jpeg_quality: None,
             max_dpi: None,
-            threshold: 1.5,
+            threshold: 1.2,
             recompress_streams: true,
             merge_duplicates: true,
             drop_unused: true,
@@ -119,7 +120,9 @@ impl Document {
         let _ = self.finish_fonts();
         if options.strip {
             for i in 0..self.page_count() {
-                let Ok(page) = self.page_number(i) else { continue };
+                let Ok(page) = self.page_number(i) else {
+                    continue;
+                };
                 if let Some(d) = self.dict_mut(page) {
                     dict_remove(d, b"Thumb");
                     dict_remove(d, b"PieceInfo");
@@ -146,9 +149,15 @@ impl Document {
         let mut dropped = 0;
         let mut done_forms: HashSet<u32> = HashSet::new();
         for i in 0..self.page_count() {
-            let Ok(page) = self.page_number(i) else { continue };
-            let Some(page_dict) = self.dict(page).cloned() else { continue };
-            let Some(data) = interp::page_content(self, page) else { continue };
+            let Ok(page) = self.page_number(i) else {
+                continue;
+            };
+            let Some(page_dict) = self.dict(page).cloned() else {
+                continue;
+            };
+            let Some(data) = interp::page_content(self, page) else {
+                continue;
+            };
             let resources = interp::resources_of(self, &page_dict);
             let mut used = Used::default();
             self.used_names(&data, &resources, &mut used, &mut done_forms, 0);
@@ -189,8 +198,12 @@ impl Document {
         };
         let names: Vec<Vec<u8>> = used.xobject.iter().cloned().collect();
         for n in names {
-            let Some(Object::Reference(number, _)) = xobjects.get(&n).cloned() else { continue };
-            let Some(stream) = self.stream(number).cloned() else { continue };
+            let Some(Object::Reference(number, _)) = xobjects.get(&n).cloned() else {
+                continue;
+            };
+            let Some(stream) = self.stream(number).cloned() else {
+                continue;
+            };
             if stream.dict.get(b"Subtype").and_then(Object::as_name) != Some(b"Form") {
                 continue;
             }
@@ -231,7 +244,9 @@ impl Document {
             (b"Shading", &used.shading),
             (b"Properties", &used.properties),
         ] {
-            let Some(value) = out.get(category).cloned() else { continue };
+            let Some(value) = out.get(category).cloned() else {
+                continue;
+            };
             let mut d = match self.resolve(&value) {
                 Object::Dictionary(d) => d,
                 _ => continue,
@@ -254,12 +269,26 @@ impl Document {
         let mut out: HashMap<u32, f64> = HashMap::new();
         let mut fonts = Fonts::default();
         for i in 0..self.page_count() {
-            let Ok(page) = self.page_number(i) else { continue };
-            let Some(page_dict) = self.dict(page).cloned() else { continue };
-            let Some(data) = interp::page_content(self, page) else { continue };
+            let Ok(page) = self.page_number(i) else {
+                continue;
+            };
+            let Some(page_dict) = self.dict(page).cloned() else {
+                continue;
+            };
+            let Some(data) = interp::page_content(self, page) else {
+                continue;
+            };
             let resources = interp::resources_of(self, &page_dict);
             let mut visiting = HashSet::new();
-            self.survey(&data, &resources, crate::geom::IDENTITY, &mut fonts, &mut out, &mut visiting, 0);
+            self.survey(
+                &data,
+                &resources,
+                crate::geom::IDENTITY,
+                &mut fonts,
+                &mut out,
+                &mut visiting,
+                0,
+            );
         }
         out
     }
@@ -306,7 +335,15 @@ impl Document {
                             Some(_) => interp::resources_of(self, &stream.dict),
                             None => resources.clone(),
                         };
-                        self.survey(&form_data, &form_resources, matrix, fonts, out, visiting, depth + 1);
+                        self.survey(
+                            &form_data,
+                            &form_resources,
+                            matrix,
+                            fonts,
+                            out,
+                            visiting,
+                            depth + 1,
+                        );
                     }
                     visiting.remove(&number);
                 }
@@ -315,7 +352,12 @@ impl Document {
         }
     }
 
-    fn compress_images(&mut self, options: &CompressOptions, placements: &HashMap<u32, f64>, report: &mut CompressReport) {
+    fn compress_images(
+        &mut self,
+        options: &CompressOptions,
+        placements: &HashMap<u32, f64>,
+        report: &mut CompressReport,
+    ) {
         // Every image stream, and which are masks of others.
         let mut images = Vec::new();
         let mut masks: HashMap<u32, u32> = HashMap::new();
@@ -337,7 +379,9 @@ impl Document {
                 continue;
             }
             let target = match (options.max_dpi, placements.get(&n)) {
-                (Some(max), Some(&dpi)) if dpi.is_finite() && dpi > max * options.threshold => Some(max / dpi),
+                (Some(max), Some(&dpi)) if dpi.is_finite() && dpi > max * options.threshold => {
+                    Some(max / dpi)
+                }
                 _ => None,
             };
             self.compress_image(n, target, options, report);
@@ -345,18 +389,33 @@ impl Document {
     }
 
     /// Recompresses image `n`, resampled by `scale` when given.
-    fn compress_image(&mut self, n: u32, scale: Option<f64>, options: &CompressOptions, report: &mut CompressReport) {
-        let Some(stream) = self.stream(n).cloned() else { return };
+    fn compress_image(
+        &mut self,
+        n: u32,
+        scale: Option<f64>,
+        options: &CompressOptions,
+        report: &mut CompressReport,
+    ) {
+        let Some(stream) = self.stream(n).cloned() else {
+            return;
+        };
         let raw = stream.raw().into_owned();
         let before = raw.len();
         let jpeg = raster::is_jpeg(&stream.dict);
-        // A JPEG kept at its size and no lossy step allowed: nothing to gain.
-        if jpeg && (scale.is_none() || options.jpeg_quality.is_none()) && options.jpeg_quality.is_none() {
-            return;
+        // A JPEG kept as it is gets optimal Huffman tables (lossless: the
+        // coefficients are untouched), when that is smaller.
+        if jpeg && (scale.is_none() || options.jpeg_quality.is_none()) {
+            self.optimise_jpeg(n, &stream, report);
+            if options.jpeg_quality.is_none() || scale.is_none() {
+                return;
+            }
         }
         let d = stream.dict.clone();
-        let Ok(image) = raster::decode(self, &d, &raw) else { return };
-        let continuous = image.bpc == 8 && !matches!(image.space, Space::Indexed { .. } | Space::Mask);
+        let Ok(image) = raster::decode(self, &d, &raw) else {
+            return;
+        };
+        let continuous =
+            image.bpc == 8 && !matches!(image.space, Space::Indexed { .. } | Space::Mask);
         let resized = match scale {
             Some(s) if continuous => {
                 let w = ((image.width as f64 * s).round() as usize).max(1);
@@ -379,11 +438,18 @@ impl Document {
             },
             // Flat, or lossless: a JPEG stays as it is.
             _ if jpeg => return,
-            _ => (raster::encode_flate(image_out, &mut new_dict, Level::Max), false),
+            _ => (
+                raster::encode_flate(image_out, &mut new_dict, Level::Max),
+                false,
+            ),
         };
         // Kept only when smaller; a JPEG made again at its own size must
         // save a tenth to be worth the generation.
-        let worth = if jpeg && resized.is_none() { before - before / 10 } else { before };
+        let worth = if jpeg && resized.is_none() {
+            before - before / 10
+        } else {
+            before
+        };
         if data.len() >= worth {
             return;
         }
@@ -391,7 +457,9 @@ impl Document {
         if let Some(r) = &resized
             && let Some(Object::Reference(m, _)) = d.get(b"SMask").cloned()
         {
-            let Some(mask_stream) = self.stream(m).cloned() else { return };
+            let Some(mask_stream) = self.stream(m).cloned() else {
+                return;
+            };
             let mut md = mask_stream.dict.clone();
             match raster::decode(self, &md, &mask_stream.raw()) {
                 Ok(mask) if mask.bpc == 8 && mask.comps == 1 => {
@@ -416,12 +484,43 @@ impl Document {
         self.set_stream(n, Stream::owned(new_dict, data));
     }
 
+    /// Rewrites a JPEG's entropy coding with optimal tables, as baseline.
+    fn optimise_jpeg(&mut self, n: u32, stream: &Stream, report: &mut CompressReport) {
+        let raw = stream.raw();
+        let single = matches!(stream.dict.get(b"Filter"), Some(Object::Name(_)))
+            || matches!(stream.dict.get(b"Filter"), Some(Object::Array(a)) if a.len() == 1);
+        let Ok(data) = (if single {
+            Ok(raw.to_vec())
+        } else {
+            stream.decoded()
+        }) else {
+            return;
+        };
+        let Ok(c) = crate::jpeg::read(&data) else {
+            return;
+        };
+        let out = c.write();
+        if out.len() >= raw.len() {
+            return;
+        }
+        report.images += 1;
+        report.image_bytes_before += raw.len() as u64;
+        report.image_bytes_after += out.len() as u64;
+        let mut d = stream.dict.clone();
+        dict_set(&mut d, b"Filter", name(b"DCTDecode"));
+        dict_remove(&mut d, b"DecodeParms");
+        dict_remove(&mut d, b"Length");
+        self.set_stream(n, Stream::owned(d, out));
+    }
+
     // ---- other streams -------------------------------------------------------
 
     fn recompress_streams(&mut self, report: &mut CompressReport) {
         for n in 1..self.slots.len() as u32 {
             self.load(n);
-            let Some(Slot::Stream(s)) = self.slots.get(n as usize) else { continue };
+            let Some(Slot::Stream(s)) = self.slots.get(n as usize) else {
+                continue;
+            };
             let d = &s.dict;
             let kind = d.get(b"Type").and_then(Object::as_name);
             if d.get(b"Subtype").and_then(Object::as_name) == Some(b"Image")
@@ -432,14 +531,26 @@ impl Document {
             }
             let filters: Vec<Vec<u8>> = match d.get(b"Filter") {
                 Some(Object::Name(f)) => vec![f.clone()],
-                Some(Object::Array(a)) => a.iter().filter_map(|f| f.as_name().map(<[u8]>::to_vec)).collect(),
+                Some(Object::Array(a)) => a
+                    .iter()
+                    .filter_map(|f| f.as_name().map(<[u8]>::to_vec))
+                    .collect(),
                 None => Vec::new(),
                 _ => continue,
             };
             if !filters.iter().all(|f| {
                 matches!(
                     f.as_slice(),
-                    b"FlateDecode" | b"Fl" | b"LZWDecode" | b"LZW" | b"ASCIIHexDecode" | b"AHx" | b"ASCII85Decode" | b"A85" | b"RunLengthDecode" | b"RL"
+                    b"FlateDecode"
+                        | b"Fl"
+                        | b"LZWDecode"
+                        | b"LZW"
+                        | b"ASCIIHexDecode"
+                        | b"AHx"
+                        | b"ASCII85Decode"
+                        | b"A85"
+                        | b"RunLengthDecode"
+                        | b"RL"
                 )
             }) {
                 continue;
@@ -497,7 +608,9 @@ impl Document {
                             continue;
                         }
                         let mut bytes = vec![b'o'];
-                        write_object(&mut bytes, o, &mut |r, _| Some(*canon.get(r as usize).unwrap_or(&r)));
+                        write_object(&mut bytes, o, &mut |r, _| {
+                            Some(*canon.get(r as usize).unwrap_or(&r))
+                        });
                         bytes
                     }
                     Slot::Stream(s) => {
@@ -566,7 +679,9 @@ impl Document {
     fn same(&self, a: u32, b: u32, canon: &[u32]) -> bool {
         let ser = |o: &Object| {
             let mut bytes = Vec::new();
-            write_object(&mut bytes, o, &mut |r, _| Some(*canon.get(r as usize).unwrap_or(&r)));
+            write_object(&mut bytes, o, &mut |r, _| {
+                Some(*canon.get(r as usize).unwrap_or(&r))
+            });
             bytes
         };
         match (&self.slots[a as usize], &self.slots[b as usize]) {

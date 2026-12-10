@@ -151,8 +151,14 @@ fn inline_end(dict: &Dictionary, bytes: &[u8], start: usize) -> usize {
         return start.saturating_add(n as usize).min(bytes.len());
     }
     if !filtered {
-        let w = get(b"Width", b"W").and_then(Object::as_integer).unwrap_or(0).max(0) as usize;
-        let h = get(b"Height", b"H").and_then(Object::as_integer).unwrap_or(0).max(0) as usize;
+        let w = get(b"Width", b"W")
+            .and_then(Object::as_integer)
+            .unwrap_or(0)
+            .max(0) as usize;
+        let h = get(b"Height", b"H")
+            .and_then(Object::as_integer)
+            .unwrap_or(0)
+            .max(0) as usize;
         let mask = matches!(get(b"ImageMask", b"IM"), Some(Object::Bool(true)));
         let bpc = if mask {
             1
@@ -196,7 +202,9 @@ fn inline_end(dict: &Dictionary, bytes: &[u8], start: usize) -> usize {
         if &bytes[at..at + 2] == b"EI"
             && at > start
             && bytes[at - 1].is_ascii_whitespace()
-            && bytes.get(at + 2).is_none_or(|b| b.is_ascii_whitespace() || b"/[<(%".contains(b))
+            && bytes
+                .get(at + 2)
+                .is_none_or(|b| b.is_ascii_whitespace() || b"/[<(%".contains(b))
         {
             // Data ends at the white space before EI.
             return at - 1;
@@ -262,7 +270,11 @@ pub fn expand_inline(dict: &Dictionary) -> Dictionary {
             .iter()
             .map(|(k, v)| {
                 let full = key(k);
-                let k = if full.is_empty() { k.clone() } else { full.to_vec() };
+                let k = if full.is_empty() {
+                    k.clone()
+                } else {
+                    full.to_vec()
+                };
                 (k, value(v))
             })
             .collect(),
@@ -309,7 +321,20 @@ mod tests {
         let src = b"q 1 0 0 1 0 0 cm BT /F1 12 Tf (Hi) Tj [(a)-20(b)] TJ ET\nBI /W 2 /H 1 /CS /G /BPC 8 ID \x00\xff\nEI Q";
         let ops = parse(src);
         let names: Vec<&[u8]> = ops.iter().map(|o| o.operator.as_slice()).collect();
-        assert_eq!(names, [&b"q"[..], b"cm", b"BT", b"Tf", b"Tj", b"TJ", b"ET", b"BI", b"Q"]);
+        assert_eq!(
+            names,
+            [
+                &b"q"[..],
+                b"cm",
+                b"BT",
+                b"Tf",
+                b"Tj",
+                b"TJ",
+                b"ET",
+                b"BI",
+                b"Q"
+            ]
+        );
         assert_eq!(ops[7].inline.as_ref().unwrap().data, b"\x00\xff");
         let again = parse(&write(&ops));
         assert_eq!(again, ops);

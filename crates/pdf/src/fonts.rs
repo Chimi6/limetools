@@ -51,7 +51,11 @@ struct EmbeddedCMap {
 
 #[derive(Clone)]
 enum Widths {
-    Simple { first: u32, widths: Vec<f64>, missing: f64 },
+    Simple {
+        first: u32,
+        widths: Vec<f64>,
+        missing: f64,
+    },
     Core(&'static tables::Widths),
     Fixed(f64),
     Cid {
@@ -108,7 +112,9 @@ impl TextFont {
             let length = match &self.map {
                 CodeMap::Byte => 1,
                 map => match (&self.to_unicode, map) {
-                    (Some(tu), CodeMap::Guess) if !tu.spaces.is_empty() => space_length(&tu.spaces, rest),
+                    (Some(tu), CodeMap::Guess) if !tu.spaces.is_empty() => {
+                        space_length(&tu.spaces, rest)
+                    }
                     _ => map_length(map, rest),
                 },
             }
@@ -156,7 +162,11 @@ impl TextFont {
                 .copied()
                 .unwrap_or(*missing),
             Widths::Core(table) => {
-                let text = self.encoding.get(code as usize).map(String::as_str).unwrap_or("");
+                let text = self
+                    .encoding
+                    .get(code as usize)
+                    .map(String::as_str)
+                    .unwrap_or("");
                 let unicode = text.chars().next().map_or(0, |c| c as u32);
                 if unicode > 0xFFFF {
                     return f64::from(table.default);
@@ -212,7 +222,10 @@ impl TextFont {
 }
 
 fn be(bytes: &[u8]) -> u32 {
-    bytes.iter().take(4).fold(0u32, |v, &b| v << 8 | u32::from(b))
+    bytes
+        .iter()
+        .take(4)
+        .fold(0u32, |v, &b| v << 8 | u32::from(b))
 }
 
 fn space_length(spaces: &[(usize, u32, u32)], bytes: &[u8]) -> usize {
@@ -349,7 +362,11 @@ pub fn glyph_text(name: &[u8]) -> Option<String> {
             .filter_map(|c| u16::from_str_radix(std::str::from_utf8(c).ok()?, 16).ok())
             .collect();
         if !units.is_empty() && hex.len() % 4 == 0 {
-            return Some(char::decode_utf16(units).map(|c| c.unwrap_or('\u{fffd}')).collect());
+            return Some(
+                char::decode_utf16(units)
+                    .map(|c| c.unwrap_or('\u{fffd}'))
+                    .collect(),
+            );
         }
     }
     if let Some(hex) = name.strip_prefix('u')
@@ -367,7 +384,11 @@ fn lookup_glyph(name: &str) -> Option<u16> {
     let (mut lo, mut hi) = (0usize, ends.len());
     while lo < hi {
         let mid = (lo + hi) / 2;
-        let start = if mid == 0 { 0 } else { usize::from(ends[mid - 1]) };
+        let start = if mid == 0 {
+            0
+        } else {
+            usize::from(ends[mid - 1])
+        };
         match names[start..usize::from(ends[mid])].cmp(name) {
             std::cmp::Ordering::Equal => return Some(tables::GLYPH_CODES[mid]),
             std::cmp::Ordering::Less => lo = mid + 1,
@@ -460,7 +481,11 @@ impl ToUnicode {
             out.push_str(t);
             return true;
         }
-        let Some((lo, _, first)) = self.ranges.iter().find(|(lo, hi, _)| (*lo..=*hi).contains(&code)) else {
+        let Some((lo, _, first)) = self
+            .ranges
+            .iter()
+            .find(|(lo, hi, _)| (*lo..=*hi).contains(&code))
+        else {
             return false;
         };
         let mut units = first.clone();
@@ -567,7 +592,9 @@ fn type1_builtin(program: &[u8]) -> Option<Vec<(u8, Vec<u8>)>> {
     for w in tokens.windows(4) {
         if let [b"dup", code, name, b"put"] = w
             && let Some(name) = name.strip_prefix(b"/")
-            && let Some(code) = std::str::from_utf8(code).ok().and_then(|c| c.parse::<u8>().ok())
+            && let Some(code) = std::str::from_utf8(code)
+                .ok()
+                .and_then(|c| c.parse::<u8>().ok())
         {
             out.push((code, name.to_vec()));
         }
@@ -601,7 +628,10 @@ impl Document {
     /// Loads a font dictionary for the interpreter.
     pub(crate) fn text_font(&mut self, font: &Dictionary) -> TextFont {
         let name = |d: &Dictionary, key: &[u8]| -> Vec<u8> {
-            d.get(key).and_then(Object::as_name).map(<[u8]>::to_vec).unwrap_or_default()
+            d.get(key)
+                .and_then(Object::as_name)
+                .map(<[u8]>::to_vec)
+                .unwrap_or_default()
         };
         let subtype = name(font, b"Subtype");
         let base = String::from_utf8_lossy(&name(font, b"BaseFont")).into_owned();
@@ -681,7 +711,8 @@ impl Document {
                         }
                         i += 2;
                     } else if i + 2 < w.len() {
-                        if let (Some(last), Some(v)) = (w[i + 1].as_integer(), w[i + 2].as_number()) {
+                        if let (Some(last), Some(v)) = (w[i + 1].as_integer(), w[i + 2].as_number())
+                        {
                             ranges.push((first.max(0) as u32, last.max(0) as u32, v));
                         }
                         i += 3;
@@ -762,7 +793,11 @@ impl Document {
                     }
                 }
                 Object::Dictionary(d) => {
-                    if let Some(table) = d.get(b"BaseEncoding").and_then(Object::as_name).and_then(base_encoding) {
+                    if let Some(table) = d
+                        .get(b"BaseEncoding")
+                        .and_then(Object::as_name)
+                        .and_then(base_encoding)
+                    {
                         codes = *table;
                         has_base = true;
                     }
@@ -793,7 +828,7 @@ impl Document {
                     .and_then(|p| type1_builtin(&p))
                 {
                     let mut merged = names;
-                    merged.extend(differences.drain(..));
+                    merged.append(&mut differences);
                     differences = merged;
                 }
             }
@@ -834,7 +869,10 @@ impl Document {
             }
             if subtype == b"Type3" {
                 if let Object::Array(m) = self.resolved(font.get(b"FontMatrix")) {
-                    let v: Vec<f64> = m.iter().filter_map(|o| self.resolve(o).as_number()).collect();
+                    let v: Vec<f64> = m
+                        .iter()
+                        .filter_map(|o| self.resolve(o).as_number())
+                        .collect();
                     if v.len() == 6 {
                         out.matrix = [v[0], v[1], v[2], v[3], v[4], v[5]];
                     }

@@ -866,7 +866,13 @@ pub extern "C" fn scrub_text(handle: u32, len: usize, replacement_len: usize) ->
 /// resources, bit 3 keep thumbnails and private data. The report goes to
 /// the output buffer as JSON.
 #[unsafe(no_mangle)]
-pub extern "C" fn compress(handle: u32, quality: u32, max_dpi: f64, threshold: f64, flags: u32) -> i32 {
+pub extern "C" fn compress(
+    handle: u32,
+    quality: u32,
+    max_dpi: f64,
+    threshold: f64,
+    flags: u32,
+) -> i32 {
     with_doc(handle, |d, _, out| {
         let options = CompressOptions {
             jpeg_quality: (quality > 0).then(|| quality.min(100) as u8),

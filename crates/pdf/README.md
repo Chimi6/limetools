@@ -6,7 +6,15 @@ encryption), page operations (copy across documents, reorder, rotate,
 delete, insert, boxes), drawing (standard 14 fonts, embedded TrueType and
 OpenType subsets, JPEG and PNG, shapes and SVG paths with opacity and blend
 modes), metadata (Info and XMP), and saving as a compact, deterministic
-full rewrite with object streams, optionally AES-256 encrypted. The
+full rewrite with object streams, optionally AES-256 encrypted.
+
+From 0.2: a content-stream interpreter, text extraction with each
+glyph's position, **true redaction** (text, image pixels, paths,
+annotations and form content under a box taken out of the file; the rest
+of the page untouched and still text), scrubbing of metadata, and
+**compression** that never rasterises a page (images resampled and
+re-encoded where the pages show them, JPEGs re-coded losslessly, streams
+deflated harder, duplicates merged, unused resources dropped). The
 browser API is in `wasm/pdf/README.md`.
 
 ## Sublime
@@ -22,7 +30,11 @@ not duplicated here:
 - DEFLATE in both directions (`io::deflate`) and Adler-32;
 - the TrueType and CID-keyed CFF parser and subsetter (`io::font`);
 - the PNG decoder, the JPEG header reader, the core-font AFM width and
-  encoding tables.
+  encoding tables;
+- from 0.2: the content-stream lexer (`io::pdf::lexer`), the standard
+  encodings and the Adobe Glyph List (`io::pdf::tables`), the JPEG
+  decoder and encoder (`io::jpeg`, for images that are resampled) and
+  DEFLATE's slowest search (`Level::Max`).
 
 Temporary, here until Sublime publishes its stable `sublime::pdf` facade
 (agreed with its maintainers: object model and decryption-for-reading are
@@ -58,6 +70,77 @@ PDFBox and MuPDF (object stream writing, crypt filters). The crypto
 (`crypt::aes`, `rc4`) follows FIPS 197 (AES); MD5 and SHA-2 are
 limetools' own `hash` module.
 
+For 0.2: MuPDF's `pdf-redact.c` and its text device (glyph removal by
+`TJ` adjustment, image and line-art options), iText pdfSweep (cleaning by
+region, clipping), PDFBox's `PDFTextStripper` and content stream
+rewriting, pdf.js's `evaluator.js` and font loading (encodings, CMaps,
+Type3), poppler's `TextOutputDev` (spacing heuristics, checked against
+`pdftotext`), Ghostscript's pdfwrite downsampling (`/screen`, `/ebook`:
+bicubic over a threshold, DCT for colour), qpdf (`--recompress-flate`,
+`--optimize-images`), `jpegtran` and libjpeg's `jdhuff.c`/`jdphuff.c`
+(coefficient transcoding; ITU-T T.81 Annexes F, G and K.2). Unlike MuPDF,
+partly covered paths and shadings are clipped rather than left whole and
+JPEGs keep every block outside the box; unlike Ghostscript, nothing is
+ever re-rendered (fonts, text and vector art are untouched) and flat
+images stay lossless; unlike qpdf, images are resampled.
+
+## Content: text, redaction, compression (0.2)
+
+- **Interpreter** (`interp`, `content`, `fonts`): one pass over a
+  content stream through the graphics and text state (§8, §9 of ISO
+  32000-1: `q Q cm`, the text matrices, `Tc Tw Tz TL Ts Tr Tf`, `Td TD Tm
+  T*`, `Tj TJ ' "`, paths and clips, `Do`, inline images, `sh`, marked
+  content), reporting what each operator puts where on the page. Fonts:
+  simple fonts by their encoding (base encodings, `/Differences` through
+  the Adobe Glyph List, a Type1 program's built-in encoding), composite
+  fonts through `Identity`, the Unicode, Shift_JIS and EUC CMaps or an
+  embedded CMap with `usecmap`; ToUnicode first for text; `/Widths`,
+  `/W`/`/DW`, `/W2`/`/DW2` for vertical writing, the core fonts' AFM
+  widths, Type3 font matrices; glyph boxes from the descriptor's ascent
+  and descent or the font box. A font whose codes or widths had to be
+  guessed is marked inexact.
+- **Text** (`Document::page_text`): every glyph in content order through
+  form XObjects, with its text and its quad in default user space, and
+  the page's text with spaces and line breaks where the gaps say (within
+  a fraction of the font size, as pdftotext). `PageText::find` matches a
+  term ignoring case and white space (a name broken over two lines is
+  found) and `boxes` turns a match into one box per line.
+- **Redaction** (`Document::redact_page`, `redact.rs` has the details):
+  glyphs whose boxes (less 30% of the advance at each end and 15% of the
+  height) meet a box leave their `Tj`/`TJ`/`'`/`"`, replaced by a `TJ`
+  adjustment of exactly their advance, so the rest of the line keeps its
+  place; marked content loses `/ActualText`, `/Alt`, `/E`. Paths inside a
+  box go (all that meet one with `PathMode::Touched`); images under a box
+  are blanked in a copy for that placement: **JPEGs in the DCT domain**
+  (`jpeg.rs`: the 8x8 blocks under the box blanked, every other block
+  kept bit for bit, any colour space, CMYK too), other images decoded,
+  blanked and stored again as Flate with PNG predictors; soft masks with
+  them; inline images likewise; form XObjects that meet a box are
+  redacted recursively into a copy; annotations that meet a box go with
+  their form fields, and so do the page's thumbnail and piece info. The
+  page is clipped to the outside of the boxes (so a shading or a partly
+  covered path cannot paint inside them), the boxes painted, and the
+  originals of everything changed are unreachable, so not saved. A page
+  the interpreter cannot vouch for (an image it cannot decode under a box:
+  JBIG2, CCITT, JPEG 2000; inexact font metrics near a box; a tiling
+  pattern holding text; a form loop) is left untouched and named in the
+  report, for the caller to flatten instead.
+- **Scrubbing** (`Document::scrub_text`): every text string of every
+  object (information dictionary, bookmarks, form values, annotation
+  contents, alternate texts) and every XMP packet, case ignored.
+- **Compression** (`Document::compress`, `compress.rs`): each image's
+  effective resolution is surveyed where the pages draw it (the lowest of
+  its placements, through forms); above `max_dpi` times `threshold` it is
+  resampled (a Mitchell-Netravali cubic widened by the scale); a
+  photographic image (8-bit grey or RGB, 256 colours or more, no colour
+  key) becomes JPEG at the quality given, a flat one (charts, screenshots)
+  stays lossless as Flate with a PNG predictor per row; JPEGs that are not
+  resampled are re-coded with optimal Huffman tables (lossless, like
+  `jpegtran -optimize`); other streams are deflated with Sublime's slowest
+  search; equal objects and streams are merged to a fixed point; resources
+  no operator names are dropped; thumbnails and `PieceInfo` go. Every
+  change is kept only when it is smaller.
+
 ## Design
 
 - **Lazy loading.** Opening reads the cross references and the page tree
@@ -91,7 +174,62 @@ limetools' own `hash` module.
 
 `cargo test -p limetools-pdf`: unit tests (crypto vectors, serialiser
 round trips through Sublime's parser, SVG paths, AFM metrics, an AES-256
-round trip with both passwords) and the corpus test.
+round trip with both passwords, geometry, inline images, ToUnicode maps,
+resampling and predictors, JPEG transcoding: baseline, progressive 4:2:0
+with restart markers, and every JPEG in the corpus to identical pixels),
+the corpus tests, and the redaction fixtures (`tests/redaction.rs`, PDFs
+written by hand: kerned `TJ` in two fonts, `'` and `"` with word and
+character spacing, a rotated page with turned text, a form placed twice
+and redacted at one placement, inline and XObject images blanked under
+the box only (the original not written), a Type3 font, annotations with
+text, a JBIG2 image that asks for flattening). Each checks that the text
+is gone from the extractor and from the uncompressed bytes and that what
+was outside the box did not move.
+
+**Content corpus** (`tests/content_corpus.rs`): on all 1,616 corpus files
+that open, the text of 4,870 pages is extracted, a box over the middle
+third of the first three pages of each is redacted (1,959 pages, 54,402
+glyphs) and checked (no glyph the extractor saw under the box is left),
+and the file is compressed lossless and at the strongest preset; all of it
+saves and reopens with its pages, no panic. 187 pages are left for
+flattening, by reason: JBIG2 images under the box (102, most from the
+JBIG2 test suites), CCITT fax (14), JPEG 2000 (8), damaged image data
+(12), missing fonts (8), patterns holding text (7), forms (3), inexact
+font metrics (2). Lossless compression takes the corpus from 43.6 MB to
+31.2 MB.
+
+**Redaction, checked three ways** (`bench/pdf/redact.mjs`: pdftotext, a
+raw grep of everything `qpdf --qdf` decompresses, the module's own
+extractor; node 26):
+
+| file | terms | matches | glyphs removed | time | left in pdftotext / raw / ours | other words still text |
+|---|---|--:|--:|--:|--:|--:|
+| tracemonkey.pdf (14 pages) | trace, Mozilla, JavaScript | 465 | 2,568 | 157 ms | 0 / 0 / 0 | 7,827 of 7,828 |
+| TAMReview.pdf (23 pages) | Technology, Chuttur, Davis | 17 | 139 | 50 ms | 0 / 0 / 0 | 4,548 of 4,548 |
+
+The rasterising redaction this replaces (render the page, paint the box,
+store a JPEG) took 70 to 80 ms a page in Firefox and left no selectable
+text on any page it touched.
+
+**Compression** (`bench/pdf/compress.mjs`, node 26, median of three):
+against the rasterising compressor LimeKit used before (every page
+rendered at the preset's DPI as one JPEG; Ghostscript's renderer stands in
+for pdf.js here), Ghostscript 10 pdfwrite and qpdf 12. `scan` is
+tracemonkey rendered at 200 dpi as JPEG quality 85, one image a page.
+
+| file | original | lossless | light | balanced | strong | raster light / balanced / strong | gs /ebook | gs /screen | qpdf |
+|---|--:|--:|--:|--:|--:|--:|--:|--:|--:|
+| tracemonkey.pdf | 992 KB | 786 KB | 736 KB | 731 KB | 722 KB | 6,523 / 3,605 / 2,026 KB | 686 KB | 666 KB | 848 KB |
+| TAMReview.pdf | 659 KB | 518 KB | 518 KB | 518 KB | 518 KB | 6,951 / 3,937 / 2,290 KB | 696 KB | 383 KB | 614 KB |
+| scan (14 pages) | 10,582 KB | 10,008 KB | 5,862 KB | 3,175 KB | 1,705 KB | 6,726 / 3,840 / 2,205 KB | 10,587 KB | 1,485 KB | 10,583 KB |
+
+Times: 120 to 180 ms for the text files, 0.5 s (lossless) to 2 s for
+the scan; the rasteriser 0.5 to 1.1 s, Ghostscript 0.2 to 1 s, qpdf 10 to
+100 ms. Text files keep their text and get 20 to 27% smaller where the
+rasteriser made them two to ten times larger; scans come out 13 to 23%
+smaller than the rasteriser's at the same DPI and quality. Ghostscript
+wins on text-heavy files by re-encoding Type1 fonts as CFF (a next step
+here) and at `/screen` by going to 72 dpi.
 
 **Corpus** (`scripts/pdf-corpus.sh` fetches 1,679 PDFs under 400 KB from
 the pdf.js and qpdf test suites, pinned by commit, into
@@ -128,17 +266,24 @@ against 3.0 MB: garbage dropped and content deflated).
 
 ## Size
 
-450 KB, 159 KB with brotli, against pdf-lib's 166 KB (161.6 KB with
-pako as LimeKit bundles it), which has no encryption, no object streams
-and no Unicode text. Where the bytes go: the font subsetters (Sublime's
-TrueType and CFF, about 45 KB of code), PNG decoding (26 KB), crypto
-(23 KB), inflate and deflate (33 KB). `opt-level = "z"` saved 2.5 KB with
-brotli and cost 25 to 60% of the speed, so the workspace's `"s"` stays.
+0.2.0: 762 KB, 311 KB gzipped, 253 KB with brotli. 0.1.0 was 450 KB, 159 KB with brotli. The
+interpreter, fonts, redaction and compression are about 120 KB of code;
+Sublime's JPEG decoder and encoder about 85 KB (its encoder's
+multi-threaded banding is compiled in, unused in a browser); the Adobe
+Glyph List and encodings 25 KB of data. Sublime's Japanese tables (230 KB
+of source) are not linked: CJK text without a ToUnicode map reads as
+nothing. `opt-level = "z"` saved 2.5 KB with brotli and cost 25 to 60% of
+the speed in 0.1, so the workspace's `"s"` stays.
 
 ## Not yet (roadmap)
 
-- True redaction in content streams (removing text and image pixels
-  under a box) and recompression/downsampling of images: 0.2.
+- Decoders for CCITT fax and JBIG2 images, so scanned pages under a box
+  are blanked rather than flattened (the corpus's main reason).
+- Compression: Type1 to CFF and font subsetting of embedded fonts (where
+  Ghostscript is ahead on text-heavy files), JPEG re-quantisation in the
+  DCT domain (smaller JPEGs without decoding), 1-bit images to CCITT G4.
+- Redaction: removing glyphs from embedded font subsets (MuPDF does not
+  either), Japanese text without a ToUnicode map.
 - Incremental saves, linearisation, forms, annotations beyond copying.
 - Sublime's parser refuses a few damaged files pdf.js opens (a page
   dictionary with a stray parenthesis is now caught by the lenient retry;

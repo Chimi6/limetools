@@ -51,6 +51,7 @@ use crate::geom::{
     Matrix, Rect, apply, disjoint_union, inset, invert, quad_bounds, quad_meets_rect, quad_of,
 };
 use crate::interp::{self, Event, Fonts};
+use crate::jpeg;
 use crate::raster;
 use crate::text::FORM_DEPTH;
 
@@ -149,7 +150,8 @@ impl Document {
             fonts: Fonts::default(),
             visiting: HashSet::new(),
         };
-        let rewritten = match self.rewrite(&mut ctx, &ops, &mut resources, crate::geom::IDENTITY, 0) {
+        let rewritten = match self.rewrite(&mut ctx, &ops, &mut resources, crate::geom::IDENTITY, 0)
+        {
             Ok(r) => r,
             Err(reason) => {
                 return Ok(RedactReport {
@@ -200,7 +202,10 @@ impl Document {
                 };
                 let rect = match d.get(b"Rect").map(|r| self.resolve(r)) {
                     Some(Object::Array(v)) if v.len() == 4 => {
-                        let v: Vec<f64> = v.iter().map(|o| self.resolve(o).as_number().unwrap_or(0.0)).collect();
+                        let v: Vec<f64> = v
+                            .iter()
+                            .map(|o| self.resolve(o).as_number().unwrap_or(0.0))
+                            .collect();
                         Some(Rect::new(v[0], v[1], v[2], v[3]))
                     }
                     _ => None,
@@ -271,7 +276,12 @@ impl Document {
         }
     }
 
-    fn prune_fields(&mut self, items: Vec<Object>, removed: &HashSet<u32>, depth: u32) -> Vec<Object> {
+    fn prune_fields(
+        &mut self,
+        items: Vec<Object>,
+        removed: &HashSet<u32>,
+        depth: u32,
+    ) -> Vec<Object> {
         let mut out = Vec::new();
         for item in items {
             let Object::Reference(n, _) = item else {
@@ -353,7 +363,11 @@ impl Document {
                     if count == 0 {
                         continue;
                     }
-                    if glyphs.iter().zip(&remove).any(|(g, &r)| r && !g.shift.is_finite()) {
+                    if glyphs
+                        .iter()
+                        .zip(&remove)
+                        .any(|(g, &r)| r && !g.shift.is_finite())
+                    {
                         return Err("text at font size zero".into());
                     }
                     ctx.report.glyphs += count;
@@ -381,8 +395,7 @@ impl Document {
                         return Err("a pattern holding text or images".into());
                     }
                     let covered = regions.iter().any(|r| r.contains(&bounds));
-                    let remove =
-                        !none && (covered || ctx.options.paths == PathMode::Touched);
+                    let remove = !none && (covered || ctx.options.paths == PathMode::Touched);
                     if !remove {
                         continue;
                     }
@@ -413,7 +426,9 @@ impl Document {
                     }
                     let bounds = quad_bounds(&quad);
                     ctx.report.images += 1;
-                    if ctx.options.images == ImageMode::Remove || regions.iter().any(|r| r.contains(&bounds)) {
+                    if ctx.options.images == ImageMode::Remove
+                        || regions.iter().any(|r| r.contains(&bounds))
+                    {
                         replace[op] = Some(Vec::new());
                         continue;
                     }
@@ -435,17 +450,15 @@ impl Document {
                     }
                 }
                 Event::Form {
-                    op,
-                    number,
-                    matrix,
-                    ..
+                    op, number, matrix, ..
                 } => {
                     let Some(stream) = self.stream(number).cloned() else {
                         continue;
                     };
                     let bbox = match stream.dict.get(b"BBox").map(|b| self.resolve(b)) {
                         Some(Object::Array(v)) if v.len() == 4 => {
-                            let v: Vec<f64> = v.iter().map(|o| o.as_number().unwrap_or(0.0)).collect();
+                            let v: Vec<f64> =
+                                v.iter().map(|o| o.as_number().unwrap_or(0.0)).collect();
                             Some(Rect::new(v[0], v[1], v[2], v[3]).transform(&matrix))
                         }
                         _ => None,
@@ -467,7 +480,8 @@ impl Document {
                         None => resources.clone(),
                     };
                     let form_ops = content::parse(&data);
-                    let result = self.rewrite(ctx, &form_ops, &mut form_resources, matrix, depth + 1);
+                    let result =
+                        self.rewrite(ctx, &form_ops, &mut form_resources, matrix, depth + 1);
                     ctx.visiting.remove(&number);
                     let Some(new_ops) = result? else {
                         continue;
@@ -483,7 +497,7 @@ impl Document {
                     let key = add_xobject(self, resources, new);
                     replace[op] = Some(vec![Op::new(b"Do", vec![Object::Name(key)])]);
                 }
-                Event::Shade { .. } => {}
+                Event::Shade => {}
             }
         }
         for m in dirty_marks {
@@ -538,26 +552,50 @@ impl Document {
 
     /// A copy of image `number` with the pixels under `regions` blacked
     /// out (`inverse` maps the page to its unit square).
-    fn blank_image(&mut self, number: u32, inverse: &Matrix, regions: &[Rect]) -> Result<u32, Unsafe> {
+    fn blank_image(
+        &mut self,
+        number: u32,
+        inverse: &Matrix,
+        regions: &[Rect],
+    ) -> Result<u32, Unsafe> {
         let stream = self
             .stream(number)
             .cloned()
             .ok_or_else(|| "an image that is missing".to_string())?;
         let mut d = stream.dict.clone();
         let raw = stream.raw().into_owned();
-        let mut image = raster::decode(self, &d, &raw).map_err(|why| format!("an image under a box ({why})"))?;
-        let decode = decode_array(&d);
-        let value = raster::black(&image, decode.as_deref());
-        for (x0, y0, x1, y1) in pixel_boxes(inverse, regions, image.width, image.height) {
-            image.fill(x0, y0, x1, y1, &value);
-        }
+        // A JPEG has its blocks under the boxes blanked and every other
+        // block kept exactly; anything else is decoded and stored again.
+        let data = match blank_jpeg(&d, &raw, inverse, regions) {
+            Some(jpeg) => {
+                dict_set(&mut d, b"Filter", name(b"DCTDecode"));
+                dict_remove(&mut d, b"DecodeParms");
+                jpeg
+            }
+            None => {
+                let mut image = raster::decode(self, &d, &raw)
+                    .map_err(|why| format!("an image under a box ({why})"))?;
+                let decode = decode_array(&d);
+                let value = raster::black(&image, decode.as_deref());
+                for (x0, y0, x1, y1) in pixel_boxes(inverse, regions, image.width, image.height) {
+                    image.fill(x0, y0, x1, y1, &value);
+                }
+                if image.from_jpeg {
+                    raster::encode_jpeg(&image, &mut d, 92)
+                        .ok_or_else(|| "a JPEG that cannot be written again".to_string())?
+                } else {
+                    raster::encode_flate(&image, &mut d, sublime::io::deflate::Level::Default)
+                }
+            }
+        };
         // Its soft mask, blanked to opaque under the boxes.
         if let Some(Object::Reference(m, _)) = d.get(b"SMask").cloned()
             && let Some(mask_stream) = self.stream(m).cloned()
         {
             let mut md = mask_stream.dict.clone();
             let mraw = mask_stream.raw().into_owned();
-            let mut mask = raster::decode(self, &md, &mraw).map_err(|why| format!("an image's soft mask ({why})"))?;
+            let mut mask = raster::decode(self, &md, &mraw)
+                .map_err(|why| format!("an image's soft mask ({why})"))?;
             let full = ((1u32 << mask.bpc) - 1) as u8;
             for (x0, y0, x1, y1) in pixel_boxes(inverse, regions, mask.width, mask.height) {
                 mask.fill(x0, y0, x1, y1, &[full]);
@@ -566,12 +604,7 @@ impl Document {
             let new_mask = self.add_stream(Stream::owned(md, data));
             dict_set(&mut d, b"SMask", Object::Reference(new_mask, 0));
         }
-        let data = if image.from_jpeg {
-            raster::encode_jpeg(&image, &mut d, 92)
-                .ok_or_else(|| "a JPEG that cannot be written again".to_string())?
-        } else {
-            raster::encode_flate(&image, &mut d, sublime::io::deflate::Level::Default)
-        };
+        dict_remove(&mut d, b"Length");
         Ok(self.add_stream(Stream::owned(d, data)))
     }
 
@@ -599,6 +632,21 @@ impl Document {
                 dict_set(&mut full, b"ColorSpace", cs);
             }
         }
+        if let Some(jpeg) = blank_jpeg(&full, &inline.data, inverse, regions) {
+            let mut out = Dictionary::default();
+            for (k, v) in &inline.dict.0 {
+                if !matches!(
+                    k.as_slice(),
+                    b"F" | b"Filter" | b"DP" | b"DecodeParms" | b"L" | b"Length"
+                ) {
+                    out.0.push((k.clone(), v.clone()));
+                }
+            }
+            out.0.push((b"F".to_vec(), name(b"DCT")));
+            inline.dict = out;
+            inline.data = jpeg;
+            return Ok(());
+        }
         let mut image = raster::decode(self, &full, &inline.data)
             .map_err(|why| format!("an inline image under a box ({why})"))?;
         let value = raster::black(&image, decode_array(&full).as_deref());
@@ -611,7 +659,17 @@ impl Document {
         for (k, v) in &inline.dict.0 {
             if !matches!(
                 k.as_slice(),
-                b"F" | b"Filter" | b"DP" | b"DecodeParms" | b"BPC" | b"BitsPerComponent" | b"L" | b"Length" | b"W" | b"Width" | b"H" | b"Height"
+                b"F" | b"Filter"
+                    | b"DP"
+                    | b"DecodeParms"
+                    | b"BPC"
+                    | b"BitsPerComponent"
+                    | b"L"
+                    | b"Length"
+                    | b"W"
+                    | b"Width"
+                    | b"H"
+                    | b"Height"
             ) {
                 out.0.push((k.clone(), v.clone()));
             }
@@ -640,6 +698,32 @@ impl Document {
     }
 }
 
+/// A JPEG image with the 8x8 blocks under the regions blanked in the
+/// DCT domain (nothing else changes); None when the image is not a JPEG
+/// or its coding is not one the transcoder reads.
+fn blank_jpeg(d: &Dictionary, raw: &[u8], inverse: &Matrix, regions: &[Rect]) -> Option<Vec<u8>> {
+    if !raster::is_jpeg(d) {
+        return None;
+    }
+    let data = if d
+        .get(b"Filter")
+        .is_some_and(|f| matches!(f, Object::Array(a) if a.len() > 1))
+    {
+        crate::cos::decode(d, raw).ok()?
+    } else {
+        raw.to_vec()
+    };
+    let mut c = jpeg::read(&data).ok()?;
+    let int = |k: &[u8]| d.get(k).and_then(Object::as_integer).unwrap_or(0);
+    if c.width as i64 != int(b"Width") || c.height as i64 != int(b"Height") {
+        return None;
+    }
+    for (x0, y0, x1, y1) in pixel_boxes(inverse, regions, c.width, c.height) {
+        c.blank(x0, y0, x1, y1);
+    }
+    Some(c.write())
+}
+
 fn decode_array(d: &Dictionary) -> Option<Vec<f64>> {
     match d.get(b"Decode") {
         Some(Object::Array(v)) => Some(v.iter().map(|o| o.as_number().unwrap_or(0.0)).collect()),
@@ -649,7 +733,12 @@ fn decode_array(d: &Dictionary) -> Option<Vec<f64>> {
 
 /// The pixel rectangles (columns x0..x1, rows y0..y1, row 0 at the top)
 /// that the regions cover in an image placed by `inverse`'s inverse.
-fn pixel_boxes(inverse: &Matrix, regions: &[Rect], width: usize, height: usize) -> Vec<(usize, usize, usize, usize)> {
+fn pixel_boxes(
+    inverse: &Matrix,
+    regions: &[Rect],
+    width: usize,
+    height: usize,
+) -> Vec<(usize, usize, usize, usize)> {
     let mut out = Vec::new();
     for r in regions {
         let mut b = Rect::empty();
@@ -817,8 +906,18 @@ mod tests {
         let mut doc = Document::new();
         let page = doc.insert_page(0, 400.0, 200.0);
         let font = doc.standard_font(StandardFont::Helvetica);
-        doc.draw_text(page, "Name: John Smith, born 1970", font, 12.0, 20.0, 100.0, 0.0, Color::BLACK, 1.0)
-            .unwrap();
+        doc.draw_text(
+            page,
+            "Name: John Smith, born 1970",
+            font,
+            12.0,
+            20.0,
+            100.0,
+            0.0,
+            Color::BLACK,
+            1.0,
+        )
+        .unwrap();
         let bytes = doc.save(&SaveOptions::default()).unwrap();
         Document::open(bytes, "").unwrap()
     }
@@ -837,12 +936,24 @@ mod tests {
         let bytes = doc.save(&SaveOptions::default()).unwrap();
         let mut again = Document::open(bytes, "").unwrap();
         let after = again.page_text(0).unwrap();
-        assert!(!after.text.contains("John") && !after.text.contains("Smith"), "{}", after.text);
+        assert!(
+            !after.text.contains("John") && !after.text.contains("Smith"),
+            "{}",
+            after.text
+        );
         assert!(after.text.starts_with("Name:"), "{}", after.text);
         // "born" did not move.
         let b0 = before.text.find("born").unwrap();
         let b1 = after.text.find("born").unwrap();
-        let (q0, q1) = (before.glyphs[b0].quad, after.glyphs.iter().find(|g| g.start as usize == b1).unwrap().quad);
+        let (q0, q1) = (
+            before.glyphs[b0].quad,
+            after
+                .glyphs
+                .iter()
+                .find(|g| g.start as usize == b1)
+                .unwrap()
+                .quad,
+        );
         assert!((q0[0][0] - q1[0][0]).abs() < 0.01, "{q0:?} {q1:?}");
     }
 }

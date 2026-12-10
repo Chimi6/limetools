@@ -35,7 +35,7 @@ fn main() {
                 let mut boxes = Vec::new();
                 for term in terms {
                     for hit in text.find(term) {
-                        boxes.extend(text.boxes(&hit, 1.0));
+                        boxes.extend(text.boxes(&hit, 0.5));
                     }
                 }
                 if boxes.is_empty() {

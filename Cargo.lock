@@ -68,7 +68,7 @@ dependencies = [
 
 [[package]]
 name = "limetools-pdf"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "limetools-hash",
  "sublime",
@@ -76,7 +76,7 @@ dependencies = [
 
 [[package]]
 name = "limetools-pdf-wasm"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "limetools-pdf",
 ]

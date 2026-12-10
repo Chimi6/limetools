@@ -521,10 +521,10 @@ export class PdfDocument {
    * ignored (a name broken across lines is found): `[{ glyphs: [k...],
    * boxes: [{ x, y, width, height }] }]`, the boxes in default user space
    * (one per line the match is on, one per glyph for turned text), grown
-   * by `pad` points (default 1). Pass a `pageText` result as `text` to
+   * by `pad` points (default 0.5). Pass a `pageText` result as `text` to
    * search one page for several terms.
    */
-  findText(index, term, { pad = 1, text = null } = {}) {
+  findText(index, term, { pad = 0.5, text = null } = {}) {
     return findInText(text ?? this.pageText(index), term, pad);
   }
 
@@ -572,7 +572,7 @@ export class PdfDocument {
   /**
    * Makes the document smaller in place without rasterising it (save it
    * afterwards): images resampled to `maxDpi` where the pages show them
-   * above `threshold` (1.5) times that, photographic ones stored as JPEG
+   * above `threshold` (1.5; the presets use 1.2) times that, photographic ones stored as JPEG
    * at `jpegQuality` (1 to 100; null keeps every image lossless), flat
    * ones as Flate with PNG predictors; streams deflated again
    * (`recompressStreams`), duplicates merged (`mergeDuplicates`), unused
@@ -645,9 +645,9 @@ export class PdfDocument {
 /** Compression presets for `compress`: the old rasterising compressor's levels, and lossless. */
 export const COMPRESS_PRESETS = {
   lossless: { jpegQuality: null, maxDpi: null },
-  light: { jpegQuality: 82, maxDpi: 150 },
-  balanced: { jpegQuality: 68, maxDpi: 120 },
-  strong: { jpegQuality: 50, maxDpi: 96 },
+  light: { jpegQuality: 82, maxDpi: 150, threshold: 1.2 },
+  balanced: { jpegQuality: 68, maxDpi: 120, threshold: 1.2 },
+  strong: { jpegQuality: 50, maxDpi: 96, threshold: 1.2 },
 };
 
 /** `pageText`'s glyph boxes as `{ x, y, width, height }` bounds, one per glyph listed (default user space). */
@@ -660,7 +660,7 @@ export function glyphBounds(text, k) {
 }
 
 /** Matches of `term` in a `pageText` result (see PdfDocument.findText). */
-export function findInText(text, term, pad = 1) {
+export function findInText(text, term, pad = 0.5) {
   const wanted = [...String(term).toLowerCase()].filter((c) => !/\s/.test(c)).join("");
   if (!wanted) return [];
   let chars = "";
@@ -686,7 +686,7 @@ export function findInText(text, term, pad = 1) {
 }
 
 /** Boxes over glyphs: one per run on the same upright line, one per glyph otherwise. */
-export function lineBoxes(text, glyphs, pad = 1) {
+export function lineBoxes(text, glyphs, pad = 0.5) {
   const out = [];
   let lastY = null;
   for (const k of glyphs) {

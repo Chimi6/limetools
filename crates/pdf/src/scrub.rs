@@ -31,7 +31,8 @@ impl Document {
                         changed += scrub_object(v, &terms, replacement);
                     }
                     s.dict = dict;
-                    let xml = dict_get(&s.dict, b"Type").and_then(Object::as_name) == Some(b"Metadata");
+                    let xml =
+                        dict_get(&s.dict, b"Type").and_then(Object::as_name) == Some(b"Metadata");
                     if xml && let Ok(data) = s.decoded() {
                         let text = String::from_utf8_lossy(&data);
                         if let Some(new) = replace_all(&text, &terms, replacement) {
@@ -70,7 +71,10 @@ fn scrub_object(o: &mut Object, terms: &[String], replacement: &str) -> usize {
                 None => 0,
             }
         }
-        Object::Array(items) => items.iter_mut().map(|i| scrub_object(i, terms, replacement)).sum(),
+        Object::Array(items) => items
+            .iter_mut()
+            .map(|i| scrub_object(i, terms, replacement))
+            .sum(),
         Object::Dictionary(d) => {
             let mut n = 0;
             for (_, v) in d.0.iter_mut() {
@@ -87,10 +91,13 @@ fn replace_all(text: &str, terms: &[String], replacement: &str) -> Option<String
     let lower = text.to_lowercase();
     // Lowercasing can change lengths outside ASCII; match on characters.
     let chars: Vec<char> = text.chars().collect();
-    let lower_chars: Vec<char> = text.chars().flat_map(|c| {
-        let l: Vec<char> = c.to_lowercase().collect();
-        if l.len() == 1 { l } else { vec![c] }
-    }).collect();
+    let lower_chars: Vec<char> = text
+        .chars()
+        .flat_map(|c| {
+            let l: Vec<char> = c.to_lowercase().collect();
+            if l.len() == 1 { l } else { vec![c] }
+        })
+        .collect();
     if !terms.iter().any(|t| lower.contains(t.as_str())) {
         return None;
     }
@@ -100,7 +107,10 @@ fn replace_all(text: &str, terms: &[String], replacement: &str) -> Option<String
     'outer: while i < chars.len() {
         for t in terms {
             let tc: Vec<char> = t.chars().collect();
-            if !tc.is_empty() && lower_chars.len() >= i + tc.len() && lower_chars[i..i + tc.len()] == tc[..] {
+            if !tc.is_empty()
+                && lower_chars.len() >= i + tc.len()
+                && lower_chars[i..i + tc.len()] == tc[..]
+            {
                 out.push_str(replacement);
                 i += tc.len();
                 hit = true;
@@ -120,7 +130,10 @@ mod tests {
     #[test]
     fn replaces_ignoring_case() {
         let terms = vec!["john smith".to_string()];
-        assert_eq!(replace_all("Dear JOHN Smith,", &terms, "").as_deref(), Some("Dear ,"));
+        assert_eq!(
+            replace_all("Dear JOHN Smith,", &terms, "").as_deref(),
+            Some("Dear ,")
+        );
         assert_eq!(replace_all("Nobody", &terms, ""), None);
     }
 

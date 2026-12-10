@@ -21,7 +21,11 @@ fn corpus() -> Vec<PathBuf> {
     let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../target/pdf-corpus");
     let mut files = Vec::new();
     for dir in std::fs::read_dir(&root).into_iter().flatten().flatten() {
-        for file in std::fs::read_dir(dir.path()).into_iter().flatten().flatten() {
+        for file in std::fs::read_dir(dir.path())
+            .into_iter()
+            .flatten()
+            .flatten()
+        {
             if file.path().extension().is_some_and(|e| e == "pdf") {
                 files.push(file.path());
             }
@@ -35,7 +39,12 @@ fn corpus() -> Vec<PathBuf> {
 fn middle(doc: &mut Document, page: usize) -> Rect {
     let c = doc.page_info(page).expect("page").crop_box;
     let (w, h) = (c[2] - c[0], c[3] - c[1]);
-    Rect::new(c[0] + w / 3.0, c[1] + h / 3.0, c[0] + 2.0 * w / 3.0, c[1] + 2.0 * h / 3.0)
+    Rect::new(
+        c[0] + w / 3.0,
+        c[1] + h / 3.0,
+        c[0] + 2.0 * w / 3.0,
+        c[1] + 2.0 * h / 3.0,
+    )
 }
 
 struct Done {
@@ -91,14 +100,18 @@ fn content_tools_on_the_corpus() {
                         let inside: Vec<_> = before
                             .glyphs
                             .iter()
-                            .filter(|g| quad_meets_rect(&inset(&g.quad, GLYPH_INSET.0, GLYPH_INSET.1), &r))
+                            .filter(|g| {
+                                quad_meets_rect(&inset(&g.quad, GLYPH_INSET.0, GLYPH_INSET.1), &r)
+                            })
                             .map(|g| g.quad)
                             .collect();
                         checks.push((p, r, inside.len()));
                     }
                 }
             }
-            let saved = doc.save(&SaveOptions::default()).map_err(|e| format!("save: {e}"))?;
+            let saved = doc
+                .save(&SaveOptions::default())
+                .map_err(|e| format!("save: {e}"))?;
             let mut again = Document::open(saved, "").map_err(|e| format!("reopen: {e}"))?;
             if again.page_count() != pages {
                 return Err(format!("pages {} -> {}", pages, again.page_count()));
@@ -108,7 +121,12 @@ fn content_tools_on_the_corpus() {
                 let left = after
                     .glyphs
                     .iter()
-                    .filter(|g| quad_meets_rect(&inset(&g.quad, GLYPH_INSET.0, GLYPH_INSET.1), &r.grow(-0.5)))
+                    .filter(|g| {
+                        quad_meets_rect(
+                            &inset(&g.quad, GLYPH_INSET.0, GLYPH_INSET.1),
+                            &r.grow(-0.5),
+                        )
+                    })
                     .count();
                 if left > 0 {
                     return Err(format!("page {p}: {left} glyphs left under the box"));
@@ -116,23 +134,39 @@ fn content_tools_on_the_corpus() {
             }
             // Compression, lossless and strong, from the original.
             let mut sizes = [0usize; 2];
-            for (which, options) in [CompressOptions::lossless(), CompressOptions::images(96.0, 50)]
-                .iter()
-                .enumerate()
+            for (which, options) in [
+                CompressOptions::lossless(),
+                CompressOptions::images(96.0, 50),
+            ]
+            .iter()
+            .enumerate()
             {
                 let mut doc = Document::open(bytes.clone(), "").map_err(|e| e.to_string())?;
                 doc.compress(options);
-                let out = doc.save(&SaveOptions::default()).map_err(|e| format!("save compressed: {e}"))?;
+                let out = doc
+                    .save(&SaveOptions::default())
+                    .map_err(|e| format!("save compressed: {e}"))?;
                 sizes[which] = out.len();
-                let mut again = Document::open(out, "").map_err(|e| format!("reopen compressed {which}: {e}"))?;
+                let mut again = Document::open(out, "")
+                    .map_err(|e| format!("reopen compressed {which}: {e}"))?;
                 if again.page_count() != pages {
-                    return Err(format!("compressed {which}: pages {} -> {}", pages, again.page_count()));
+                    return Err(format!(
+                        "compressed {which}: pages {} -> {}",
+                        pages,
+                        again.page_count()
+                    ));
                 }
                 for p in 0..pages.min(3) {
                     again.page_text(p).map_err(|e| e.to_string())?;
                 }
             }
-            Ok(Some(Done { texts, redacted, removed, lossless: sizes[0], strong: sizes[1] }))
+            Ok(Some(Done {
+                texts,
+                redacted,
+                removed,
+                lossless: sizes[0],
+                strong: sizes[1],
+            }))
         }));
         match result {
             Ok(Ok(Some(d))) => {
