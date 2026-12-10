@@ -40,3 +40,17 @@ version = "0.1.0"
 dependencies = [
  "limetools-imagefx",
 ]
+
+[[package]]
+name = "limetools-matte"
+version = "0.1.0"
+dependencies = [
+ "limetools-matte",
+]
+
+[[package]]
+name = "limetools-matte-wasm"
+version = "0.1.0"
+dependencies = [
+ "limetools-matte",
+]

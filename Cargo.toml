@@ -29,3 +29,11 @@ opt-level = "s"
 # The test-time tools (examples, benches) want speed with debug asserts off.
 [profile.bench]
 inherits = "release"
+
+# matte is compute-bound: its kernels want opt-level 3 (measured in
+# crates/matte/README.md, "Size and speed").
+[profile.release.package.limetools-matte]
+opt-level = 3
+
+[profile.release.package.limetools-matte-wasm]
+opt-level = 3

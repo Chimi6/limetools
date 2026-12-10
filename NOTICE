@@ -37,3 +37,17 @@ Copyright the ZXing and zxing-cpp authors) at test time for a comparison,
 and fetches and builds quirc (ISC License, Copyright Daniel Beer) and
 qr-scanner (MIT License, Copyright Nimiq) to compare against. None of them
 is part of this repository or of any release.
+
+crates/matte: the Winograd transform matrices for F(2x2, 3x3) and F(4x4, 3x3)
+are those of Lavin and Gray, "Fast Algorithms for Convolutional Neural
+Networks" (CVPR 2016); the operator set and the pre- and post-processing it
+reproduces are those of IS-Net (Qin et al., "Highly Accurate Dichotomous
+Image Segmentation", ECCV 2022) as run by IMG.LY's @imgly/background-removal
+1.7 (AGPL-3.0). No model weights are part of this repository or of any
+release: models are converted by wasm/matte/convert.mjs where they are used.
+
+wasm/matte/fixtures/tiny.onnx is a miniature network with random weights made
+by bench/matte/make_fixture.py; tiny-ort.f32 is onnxruntime's output for it.
+bench/matte/make_images.py draws its own test pictures (no photographs).
+bench/matte compares against onnxruntime-web (MIT, Microsoft) at test time;
+it is not part of any release.
