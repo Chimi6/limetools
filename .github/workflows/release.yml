@@ -1,0 +1,52 @@
+name: release
+
+# One module at a time: pushing the tag <module>-v<version> (barcode-v0.1.0)
+# builds that module's zip and publishes a GitHub Release with it.
+on:
+  push:
+    tags: ["*-v*"]
+
+permissions:
+  contents: write
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  release:
+    name: release ${{ github.ref_name }}
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: wasm32-unknown-unknown
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: module and version from the tag
+        id: tag
+        run: |
+          module="${GITHUB_REF_NAME%-v*}"
+          version="${GITHUB_REF_NAME##*-v}"
+          echo "module=${module}" >> "$GITHUB_OUTPUT"
+          echo "version=${version}" >> "$GITHUB_OUTPUT"
+          echo "module ${module}, version ${version}"
+      - name: tests
+        run: cargo test -p "limetools-${{ steps.tag.outputs.module }}" --all-targets
+      - name: build, smoke test, size budget, package
+        run: ./scripts/package.sh "${{ steps.tag.outputs.module }}" "${{ steps.tag.outputs.version }}"
+      - name: release notes
+        run: |
+          ./scripts/changelog-section.sh "${{ steps.tag.outputs.module }}" "${{ steps.tag.outputs.version }}" > notes.md
+          if [ ! -s notes.md ]; then
+            echo "${{ steps.tag.outputs.module }} ${{ steps.tag.outputs.version }}" > notes.md
+          fi
+          cat notes.md
+      - name: create release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "$GITHUB_REF_NAME" dist/*.zip dist/SHA256SUMS \
+            --title "${{ steps.tag.outputs.module }} ${{ steps.tag.outputs.version }}" \
+            --notes-file notes.md

@@ -1,0 +1,81 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>limetools barcode</title>
+<style>
+  body { font: 16px/1.5 system-ui, sans-serif; max-width: 52rem; margin: 2rem auto; padding: 0 1rem; color: #1d2b1f; }
+  canvas, video { max-width: 100%; border-radius: 8px; background: #eef3ee; }
+  button, input { font: inherit; }
+  li { font-family: ui-monospace, monospace; }
+  .muted { color: #5b6b5d; }
+</style>
+</head>
+<body>
+<h1>limetools barcode</h1>
+<p class="muted">Reads EAN-13, EAN-8, UPC-A, UPC-E, Code 128, Code 39, ITF and Codabar in this page. Nothing is uploaded.</p>
+<p>
+  <input type="file" id="file" accept="image/*">
+  <button id="camera">Use the camera</button>
+  <label><input type="checkbox" id="harder"> try harder</label>
+</p>
+<video id="video" playsinline muted hidden></video>
+<canvas id="canvas"></canvas>
+<p id="status" class="muted">Loading…</p>
+<ul id="results"></ul>
+<script type="module">
+  import { BarcodeReader } from "./barcode.js";
+  const reader = await BarcodeReader.load(new URL("./barcode.wasm", import.meta.url));
+  const canvas = document.getElementById("canvas");
+  const ctx = canvas.getContext("2d", { willReadFrequently: true });
+  const status = document.getElementById("status");
+  const list = document.getElementById("results");
+  status.textContent = `Ready (module ${reader.version}).`;
+
+  function show(found, ms) {
+    status.textContent = `${found.length} found in ${ms.toFixed(1)} ms`;
+    list.replaceChildren(...found.map((b) => Object.assign(document.createElement("li"), { textContent: `${b.format}: ${b.text}` })));
+    ctx.strokeStyle = "#2fbf4a";
+    ctx.lineWidth = 3;
+    for (const b of found) {
+      ctx.beginPath();
+      b.cornerPoints.forEach((p, i) => (i ? ctx.lineTo(p.x, p.y) : ctx.moveTo(p.x, p.y)));
+      ctx.closePath();
+      ctx.stroke();
+    }
+  }
+
+  function scan(tryHarder) {
+    const t = performance.now();
+    const found = reader.decode(ctx.getImageData(0, 0, canvas.width, canvas.height), { tryHarder });
+    show(found, performance.now() - t);
+    return found;
+  }
+
+  document.getElementById("file").addEventListener("change", async (event) => {
+    const file = event.target.files[0];
+    if (!file) return;
+    const bitmap = await createImageBitmap(file);
+    canvas.width = bitmap.width;
+    canvas.height = bitmap.height;
+    ctx.drawImage(bitmap, 0, 0);
+    scan(document.getElementById("harder").checked);
+  });
+
+  document.getElementById("camera").addEventListener("click", async () => {
+    const video = document.getElementById("video");
+    video.srcObject = await navigator.mediaDevices.getUserMedia({ video: { facingMode: "environment", width: 1280, height: 720 } });
+    await video.play();
+    const tick = () => {
+      canvas.width = video.videoWidth;
+      canvas.height = video.videoHeight;
+      ctx.drawImage(video, 0, 0);
+      scan(false);
+      requestAnimationFrame(tick);
+    };
+    tick();
+  });
+</script>
+</body>
+</html>

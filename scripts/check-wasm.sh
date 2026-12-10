@@ -1,0 +1,36 @@
+#!/usr/bin/env bash
+# Builds every module in wasm/ for wasm32, runs its smoke test under node,
+# and fails when a module is larger than the byte count in its
+# `size-budget` file. Usage: scripts/check-wasm.sh [module...]
+set -euo pipefail
+cd "$(dirname "$0")/.."
+modules=("$@")
+if [ ${#modules[@]} -eq 0 ]; then
+  for d in wasm/*/; do modules+=("$(basename "$d")"); done
+fi
+# Panic locations name source files by absolute path; mapped away, a module
+# is the same size wherever it is built and says nothing of the machine.
+# Cargo's encoded form (one flag per unit separator) takes a path with
+# spaces; RUSTFLAGS, if set, comes first.
+separator=$'\037'
+flags="--remap-path-prefix=$(pwd)/="
+if [ -n "${RUSTFLAGS:-}" ]; then
+  flags="$(printf '%s' "$RUSTFLAGS" | tr -s ' ' "$separator")${separator}${flags}"
+fi
+failed=0
+for m in "${modules[@]}"; do
+  package="limetools-${m}-wasm"
+  CARGO_ENCODED_RUSTFLAGS="$flags" \
+    cargo build --release --quiet --target wasm32-unknown-unknown -p "$package"
+  wasm="target/wasm32-unknown-unknown/release/${package//-/_}.wasm"
+  node "wasm/${m}/smoke.mjs" "$wasm"
+  actual="$(wc -c < "$wasm" | tr -d ' ')"
+  gzipped="$(gzip -9c "$wasm" | wc -c | tr -d ' ')"
+  budget="$(tr -d '[:space:]' < "wasm/${m}/size-budget")"
+  echo "${m}.wasm: ${actual} bytes, ${gzipped} gzipped (budget ${budget}, wasm/${m}/size-budget)"
+  if [ "$actual" -gt "$budget" ]; then
+    echo "${m}.wasm exceeds its size budget" >&2
+    failed=1
+  fi
+done
+exit "$failed"

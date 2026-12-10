@@ -1,0 +1,20 @@
+[package]
+name = "limetools-barcode-wasm"
+version = "0.1.0"
+description = "The barcode module as a dependency-free WebAssembly module"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish = false
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+barcode = { package = "limetools-barcode", path = "../../crates/barcode" }
+
+[lints.rust]
+# The export layer is the one place with `unsafe`: turning the host's
+# pointer and length into a slice. Each block says why it holds.
+unsafe_code = "allow"

@@ -1,0 +1,50 @@
+[package]
+name = "limetools-barcode"
+version = "0.1.0"
+description = "1D barcode decoder (EAN/UPC, Code 128, Code 39, ITF, Codabar) from RGBA pixels, written from scratch"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+keywords = ["barcode", "ean", "code128", "wasm", "no_std"]
+categories = ["multimedia::images", "no-std", "wasm"]
+publish = false
+
+[lib]
+name = "barcode"
+
+[features]
+# A test-only barcode encoder and scene renderer (synthetic test images).
+# Never part of the shipped module.
+testkit = []
+
+[dev-dependencies]
+# The crate itself with the test kit, for the integration tests.
+limetools-barcode = { path = ".", features = ["testkit"] }
+
+[lints]
+workspace = true
+
+[[example]]
+name = "rates"
+required-features = ["testkit"]
+
+[[example]]
+name = "speed"
+required-features = ["testkit"]
+
+[[example]]
+name = "fixtures"
+required-features = ["testkit"]
+
+[[example]]
+name = "decode_pgm"
+
+[[example]]
+name = "debug"
+required-features = ["testkit"]
+
+[[example]]
+name = "debug_pgm"
+required-features = ["testkit"]

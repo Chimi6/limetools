@@ -1,0 +1,3 @@
+* text=auto
+# Fixtures are exact bytes.
+**/tests/fixtures/** binary

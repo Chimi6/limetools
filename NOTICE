@@ -1,0 +1,20 @@
+limetools
+Copyright 2026 Chimi6
+
+Licensed under the GNU Affero General Public License, version 3 or (at your
+option) any later version. See LICENSE and LICENSING.md.
+
+Every module is written from scratch. The projects each module's README
+names under "Credits" were studied for their approaches; no code was taken
+from them.
+
+crates/barcode: the symbol tables (EAN/UPC digit patterns, Code 128, Code 39,
+Interleaved 2 of 5 and Codabar character patterns) are the encodings the
+symbologies' standards define (ISO/IEC 15420, 15417, 16388, 16390, and the
+AIM Codabar specification); they are facts of the symbologies, written out
+here and checked against an independent decoder (zxing-cpp, at test time
+only).
+
+bench/compare.py downloads zxing-cpp's sample images (Apache License 2.0,
+Copyright the ZXing and zxing-cpp authors) at test time for a comparison.
+They are not part of this repository or of any release.
