@@ -7,6 +7,46 @@ cut from. Every change a user can see adds a line under Unreleased.
 
 ## [Unreleased]
 
+## [imagefx 0.1.0] - 2026-12-10
+
+The second module: colour quantisation, dithering and a streaming
+animated-GIF encoder written from scratch in Rust, as a 78 KB WebAssembly
+module (30 KB gzipped) with a dependency-free JavaScript loader. Made for
+LimeKit's Video to GIF and GIF Maker, replacing FFmpeg's 10 MB there.
+
+### Added
+
+- Palette quantisation to 2 to 256 colours in Oklab: variance-minimising
+  splits (Wu's criterion on the actual colours) refined by k-means with
+  Orchard's exact nearest-colour search; exact palettes for images with
+  few colours; a global palette over many frames or one per frame; a
+  speed knob (1 to 10).
+- Remapping with Floyd–Steinberg, Atkinson, Bayer 8x8, blue noise
+  (void-and-cluster) or no dithering, at any strength, through a cached
+  exact nearest-colour search; error diffusion guarded against speckles.
+- Temporal stability for animations: pixels keep the colour on screen when
+  it is within a tolerance (`quality`), so still areas do not shimmer and
+  cost almost nothing.
+- A streaming GIF89a encoder: frame by frame, per-frame delays in ms
+  rounded without drift, loop count, transparency, disposal (pixels that
+  turn transparent clear correctly), only the changed rectangle per frame
+  with unchanged pixels written whichever way is smaller, identical frames
+  merged, the smallest LZW code size per frame, and a trie-based LZW with
+  deferred clear codes.
+- Palette-exact GIFs from indexed frames (for pixel art).
+- `imagefx.js`: `ImageFx.load`, `createGif` (RGBA frames: `observe`,
+  `addFrame`, `take`, `finish`, zero-copy `frame()`), `createIndexedGif`,
+  `quantize`, `remap`.
+- On four 5-second 480x270 clips against FFmpeg's `palettegen` +
+  `paletteuse`: files 8 to 26% smaller on three clips (the same on the
+  fourth) with 0.5 to 2.7 dB more PSNR and a lower blurred CIEDE2000 on
+  every clip (`crates/imagefx/README.md` has the
+  table, with ImageMagick and gifenc); 0.4 to 0.65 s per clip as
+  WebAssembly.
+- `bench/gif/compare.mjs`: the comparison, run at test time against
+  whichever of FFmpeg, ImageMagick, gifenc, gifski and gifsicle are
+  installed.
+
 ## [barcode 0.1.0] - 2026-12-10
 
 The first module: a one-dimensional barcode decoder written from scratch in
