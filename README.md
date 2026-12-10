@@ -20,6 +20,7 @@ smaller, more robust. Nothing is wrapped or vendored.
 | module | what it does | size (gzipped) | latest |
 |---|---|--:|---|
 | [`imagefx`](crates/imagefx/README.md) | Palette quantisation (Oklab), five dithering methods and a streaming animated-GIF encoder that writes only what changes: a 5 s 480x270 clip in about 0.6 s, up to 26% smaller than FFmpeg's palettegen/paletteuse at higher quality | 30 KB | 0.1.0 |
+| [`matte`](crates/matte/README.md) | Background removal: runs IS-Net (fp16 weights converted from ONNX) on its own runtime, with SIMD and threads; an alpha mask at the picture's size, 2.4 to 3x faster than onnxruntime-web | 61 KB (threads), 45 KB | 0.1.0 |
 | [`barcode`](crates/barcode/README.md) | Reads QR codes (versions 1 to 40, all levels, Kanji/ECI, mirrored, light-on-dark) and EAN-13, EAN-8, UPC-A, UPC-E, Code 128, Code 39, ITF and Codabar from RGBA pixels in one call: any angle, blur, perspective, poor light, several per image; a 1280x720 camera frame in 10 to 14 ms | 53 KB | 0.2.0 |
 | [`hash`](crates/hash/README.md) | MD5, SHA-1, SHA-224/256, SHA-384/512 and CRC-32, streaming, several algorithms over one pass; 2 to 9 times LimeKit's former TypeScript hashers (MD5 842, SHA-256 358, SHA-512 516 MB/s in Firefox) | 11 KB | 0.1.0 |
 
@@ -61,7 +62,7 @@ docs/              STATE.md (now), ROADMAP.md (next), RELEASING.md,
 ## Building
 
 ```
-rustup target add wasm32-unknown-unknown
+rustup target add wasm32-unknown-unknown wasm32-wasip1-threads
 cargo test --workspace
 ./scripts/check-wasm.sh          # builds every module, smoke-tests it under node, checks its size
 ```

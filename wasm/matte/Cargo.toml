@@ -1,0 +1,20 @@
+[package]
+name = "limetools-matte-wasm"
+version = "0.1.0"
+description = "The matte module (background removal) as a dependency-free WebAssembly module"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish = false
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+matte = { package = "limetools-matte", path = "../../crates/matte" }
+
+[lints.rust]
+# The export layer is the one place here with `unsafe`: the host's
+# pointers into the module's memory. Each block says why it holds.
+unsafe_code = "allow"

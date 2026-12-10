@@ -5,6 +5,23 @@ Update this file in the same commit as the change it describes.
 
 ## Now
 
+- 2026-12-10: **matte 0.1.0** (`crates/matte`, `wasm/matte`): our own
+  neural-network runtime for LimeKit's Background Remover, running IS-Net
+  from IMG.LY's fp16 weights (converted by `wasm/matte/convert.mjs` at
+  LimeKit's build; no weights in this repository).
+  - Method: NHWC with zero borders, Winograd F(4,3) for 3x3 stride-1
+    convolutions and an implicit GEMM for the rest on one 4x8 SIMD128
+    micro-kernel, fused concatenations, a lifetime-planned arena, fp16
+    weights packed per layer, a spin-then-sleep thread pool on
+    `wasm32-wasip1-threads` with a one-thread `wasm32-unknown-unknown`
+    fallback.
+  - Measured: 2.4 to 3x faster than onnxruntime-web 1.21 at 1/4/8 threads
+    in Firefox 162 and Chrome 158; masks within 2/255 of IMG.LY's pipeline
+    on 24 pictures; 392 MB of wasm memory at 1024 x 1024.
+  - Modules 174 KB (threads) and 125 KB (one thread), opt-level 3.
+  - Next: a WebGPU backend (WGSL kernels on the same plan and format);
+    fp16 activations to halve the arena; relaxed-SIMD FMA where engines
+    have it; a smaller model of our own (LimeKit's plan, Phase 2).
 - 2026-12-10: **barcode 0.2.0: QR codes in the barcode module**, and 1D
   codes printed light on dark. One `decode` call reads 1D and QR; LimeKit
   drops qr-scanner for it.

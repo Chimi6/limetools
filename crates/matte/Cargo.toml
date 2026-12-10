@@ -1,0 +1,29 @@
+[package]
+name = "limetools-matte"
+version = "0.1.0"
+description = "A small neural-network runtime for image matting (IS-Net and models like it), written from scratch"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+keywords = ["matting", "background-removal", "neural-network", "wasm", "simd"]
+categories = ["multimedia::images", "science", "wasm"]
+publish = false
+
+[lib]
+name = "matte"
+
+[features]
+# A model builder and a reference interpreter, for the tests. Never part
+# of the shipped module.
+testkit = []
+
+[dev-dependencies]
+limetools-matte = { path = ".", features = ["testkit"] }
+
+[lints]
+workspace = true
+
+[[example]]
+name = "infer"

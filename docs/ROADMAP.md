@@ -27,7 +27,15 @@ matters to a browser tool: speed, size, robustness.
   Candidates for a 0.2 if a tool needs them: xxHash64 and BLAKE3 (BLAKE3
   is the one hash here SIMD would speed up a lot), SHA-512/256, SHA-3.
 
+- **matte 0.1.0**: background removal; a from-scratch runtime for IS-Net
+  and models made of the same operators (2.4 to 3x faster than
+  onnxruntime-web, 174 KB).
+
 ## Next
+
+0. **matte 0.2**: a WebGPU backend (WGSL, one dispatch per layer, fp16
+   storage with `shader-f16`) on the same plan and weights format; fp16
+   activations on the CPU path; then a small model of our own.
 
 1. **Micro QR and rMQR** in `barcode`: one finder (Micro QR) or a finder
    and a sub-finder (rMQR), their own format information and tables; the

@@ -7,6 +7,39 @@ cut from. Every change a user can see adds a line under Unreleased.
 
 ## [Unreleased]
 
+## [matte 0.1.0] - 2026-12-10
+
+A module for background removal. A neural-network runtime written
+from scratch in Rust that runs IS-Net (the network behind
+`@imgly/background-removal`) from the same fp16 weights, in place of
+onnxruntime-web and IMG.LY's JavaScript.
+
+### Added
+
+- A graph runtime for the operators matting networks use: convolutions
+  (any kernel, stride, dilation) with fused ReLU, 2x2 max-pooling, bilinear
+  resizing to another tensor's size, channel concatenation (read in place by
+  the convolutions after it), addition and a sigmoid. NHWC tensors with
+  zero borders in one arena planned by lifetime; weights kept in fp16.
+- Kernels in 128-bit SIMD: Winograd F(4x4, 3x3) (and F(2x2, 3x3)) for 3x3
+  stride-1 convolutions, an implicit GEMM for the rest, one 4x8
+  register-blocked micro-kernel; a thread pool over shared memory.
+- Two modules: `matte-threads.wasm` (174 KB, 61 KB gzipped;
+  `wasm32-wasip1-threads`, for cross-origin isolated pages) and `matte.wasm`
+  (125 KB, 45 KB gzipped; one thread, the fallback). `matte.js` and
+  `matte-worker.js`: `Matte.load`, `loadModel` (one URL, parts, or bytes,
+  with download progress), `run` (ImageData in, an alpha mask at the
+  picture's size out, with progress and `AbortSignal` cancelling).
+- IMG.LY's pre- and post-processing reproduced exactly, so masks match what
+  LimeKit made before: within 2/255 on 24 test pictures (0.03% of bytes
+  differ), the network output within 7.9e-4 of onnxruntime-web.
+- 2.4 to 3 times faster than onnxruntime-web 1.21 on 1, 4 and 8 threads
+  in Firefox 162 and Chrome 158, in about half the memory.
+- `convert.mjs`: ONNX to the module's weights format (`"LTMATTE1"`), with no
+  dependencies, deterministic, weights copied bit for bit.
+- `scripts/check-wasm.sh` and `scripts/package.sh` run a module's own
+  `wasm/<module>/build.sh` when it has one (several builds or targets).
+
 ## [barcode 0.2.0] - 2026-12-10
 
 QR codes, read by the same module and the same call as the 1D formats, and
