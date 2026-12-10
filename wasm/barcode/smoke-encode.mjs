@@ -3,7 +3,8 @@
 // and read back by the decoder build; errors; which exports each build has;
 // and the speed of a version 40 symbol. Imported by smoke.mjs with the
 // three builds' bytes; returns a list of failures.
-import { BarcodeReader, BarcodeWriter, KINDS } from "./barcode.js";
+import { BarcodeReader } from "./barcode.js";
+import { BarcodeWriter, KINDS } from "./barcode-encode.js";
 
 export async function smokeEncode(decoderBytes, qrBytes, oneDBytes) {
   const failures = [];

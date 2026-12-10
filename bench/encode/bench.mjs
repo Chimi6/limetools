@@ -12,7 +12,7 @@ import { brotliCompressSync, gzipSync } from "node:zlib";
 import * as esbuild from "esbuild";
 import qrcodegen from "nayuki-qr-code-generator";
 import qrcode from "qrcode-generator";
-import { BarcodeWriter } from "../../wasm/barcode/barcode.js";
+import { BarcodeWriter } from "../../wasm/barcode/barcode-encode.js";
 
 const wasmPath = process.argv[2] ?? new URL("../../target/barcode/barcode-encode-qr.wasm", import.meta.url);
 const wasm = readFileSync(wasmPath);
@@ -80,10 +80,10 @@ for (const [name, text, ec] of cases) {
 const size = (b) => [b.length, gzipSync(b, { level: 9 }).length, brotliCompressSync(b).length];
 const minify = async (path) => Buffer.from((await esbuild.build({ entryPoints: [path], bundle: true, minify: true, format: "esm", write: false, logLevel: "silent" })).outputFiles[0].contents);
 const here = (p) => new URL(p, import.meta.url).pathname;
-const loader = await minify(here("../../wasm/barcode/barcode.js"));
+const loader = await minify(here("../../wasm/barcode/barcode-encode.js"));
 const sizes = [
   ["barcode-encode-qr.wasm", size(wasm)],
-  ["barcode.js (reader + writer, minified)", size(loader)],
+  ["barcode-encode.js (minified)", size(loader)],
   ["the two together", size(Buffer.concat([wasm, loader]))],
   ["qrcode-generator 2.0.4 (minified)", size(await minify(here("node_modules/qrcode-generator/dist/qrcode.mjs")))],
   ["Nayuki 1.8.0 (minified)", size(await minify(here("node_modules/nayuki-qr-code-generator/index.js")))],

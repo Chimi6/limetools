@@ -48,5 +48,6 @@ $out/barcode.wasm barcode.wasm
 $out/barcode-encode-qr.wasm barcode-encode-qr.wasm
 $out/barcode-encode-1d.wasm barcode-encode-1d.wasm
 $here/barcode.js barcode.js
+$here/barcode-encode.js barcode-encode.js
 EOF
 exit "$failed"

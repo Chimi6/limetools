@@ -116,7 +116,7 @@ pub struct QrOptions<'a> {
     /// segments. Values outside Kanji mode's ranges are ignored. Not
     /// used with an `eci`: readers disagree on whether an ECI applies to
     /// Kanji segments (zxing-cpp decodes them in the ECI's character set,
-    /// most others as Shift JIS), so text with an ECI has no Kanji
+    /// this crate's decoder as Shift JIS), so text with an ECI has no Kanji
     /// segments.
     pub kanji: Option<&'a dyn Fn(char) -> Option<u16>>,
 }

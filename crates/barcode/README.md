@@ -1,6 +1,7 @@
 # barcode
 
-A barcode and QR code decoder written from scratch in Rust: QR codes
+A barcode and QR code decoder and encoder written from scratch in Rust.
+It reads QR codes
 (versions 1 to 40, every error correction level, numeric, alphanumeric,
 byte, Kanji and ECI segments, structured append, mirrored and light-on-dark
 symbols) and the one-dimensional EAN-13, EAN-8, UPC-A, UPC-E, Code 128
@@ -10,6 +11,15 @@ image, all from one call. `no_std` (with `alloc`), no dependencies, no
 `unsafe`. As WebAssembly it is 123 KB (53 KB gzipped) and reads a 1280x720
 camera frame, 1D and QR together, in 10 to 14 ms; `wasm/barcode/README.md`
 has the browser API.
+
+It writes the same formats (`barcode::encode`, feature `encode`, on by
+default): QR codes at any version and level from text, in the fewest bits
+any mix of numeric, alphanumeric, byte and Kanji segments takes, with
+every module labelled (finder, alignment, timing, ...) for renderers; and
+the 1D formats as bar and space widths in modules, Code 128 in the fewest
+symbol characters. As WebAssembly the QR encoder alone is 24.7 KB (11.9 KB
+gzipped) and makes a symbol 5 to 18 times faster than qrcode-generator or
+Nayuki's generator ("How it writes codes" below).
 
 ```rust
 use barcode::{Decoder, Options, Format, Formats};
@@ -24,6 +34,17 @@ for code in &found {
 }
 // Only some formats, and the still-image mode:
 let options = Options { formats: [Format::Ean13, Format::UpcA].into_iter().collect(), try_harder: true };
+
+// Writing:
+use barcode::{Ec, encode::{encode_qr, encode_linear, QrOptions, LinearOptions, Kind}};
+let qr = encode_qr("https://limekit.net", &QrOptions { ec: Ec::M, ..Default::default() })?;
+for row in 0..qr.size {
+    for col in 0..qr.size {
+        let (dark, finder) = (qr.is_dark(row, col), qr.kind(row, col) == Kind::Finder);
+    }
+}
+let ean = encode_linear(Format::Ean13, b"400638133393", &LinearOptions::default())?;
+assert_eq!(ean.text, "4006381333931"); // ean.widths: [1.0, 1.0, 1.0, 3.0, 2.0, ...]
 ```
 
 ## How it reads 1D codes
@@ -417,7 +438,96 @@ specks) is examined before giving up. zxing-cpp is several times faster
 per image natively; qr-scanner, which LimeKit used, takes 3 to 5 ms per
 small image for QR alone and reads a third as many of the synthetic set.
 
-## Limits (0.2.0)
+## How it writes codes
+
+`src/encode`, written from ISO/IEC 18004 and the 1D standards, sharing the
+decoder's tables (`qr::symbol`, the symbologies' patterns).
+
+**QR segmentation.** The text is split into segments by a shortest path
+over seven states per character: numeric with 0, 1 or 2 digits into its
+group of three, alphanumeric with 0 or 1 characters into its pair, byte,
+and Kanji. Every step then costs whole bits (a digit group is 4 + 3 + 3, an
+alphanumeric pair 6 + 5, a new segment its mode and count bits), so the
+result is the exact minimum, not an estimate: Nayuki's optimal segmenter
+(the Java `QrSegmentAdvanced`) counts sixths of a bit and rounds at the
+end, libqrencode splits by look-ahead thresholds, qrcode-generator writes
+one mode per `addData` call, and ZXing's `MinimalEncoder` is exact too but
+searches a graph of every segment start. The search runs per range of
+versions with the same count lengths (1-9, 10-26, 27-40), smallest first,
+and stops at the first range with a version that holds the data. A unit
+test compares it with brute force over every segmentation of 400 short
+strings. On mixed content it matters: an order line with a long digit run
+and a URL takes version 6 here and version 9 in qrcode-generator and
+Nayuki's JavaScript (`bench/encode/bench.mjs`).
+
+Kanji mode needs the host's Shift JIS map (`QrOptions::kanji`; the
+browser loader builds one from `TextDecoder("shift_jis")`) and is not used
+with an ECI: zxing-cpp decodes Kanji segments in the ECI's character set,
+this crate's decoder (and the standard) as Shift JIS, so readers disagree.
+
+**Codewords and matrix.** Reed-Solomon check codewords from a generator
+kept as logarithms; the matrix built once with each module's kind in its
+byte (bit 0 dark, bits 1-3 the kind); each of the eight masks applied to a
+copy and scored by the standard's penalties (runs of five or more, 2x2
+blocks, 1:1:3:1:1 patterns with four light modules' worth beside them,
+outside the symbol counting as light, and the dark share), scoring stopped
+as soon as a mask passes the best so far; or the mask the caller fixed.
+Options: a version range (equal ends fix the version), a fixed mask,
+raising the level while the version holds the data, ECI, binary input,
+and explicit segments (FNC1 first and second position, structured
+append).
+
+**1D.** EAN-13, EAN-8, UPC-A and UPC-E with check digits computed (or a
+given one checked), UPC-E also from the UPC-A it compresses; Code 128 by a
+shortest path over (position, code set) where each step is a character in
+the current set, two digits in set C, a shift between A and B, or a latch,
+so the symbol has the fewest characters (checked against brute force),
+with FNC4 for ISO-8859-1 and GS1-128 (FNC1 first, GS as the separator);
+Code 39 with the modulo-43 check character and Full ASCII; ITF with the GS1
+check digit (ITF-14); Codabar with any start and stop letters. Widths come
+out in modules (wide elements at the chosen ratio, 2 to 3), with the
+indices of the bars drawn long (guard bars) and the quiet zones each
+standard asks for.
+
+**Checked.** `tests/encode.rs` draws every version at every level, every
+mask, binary data, mixed modes with Kanji and ECI, and every 1D format to
+pixels and reads them back with this crate's decoder; `bench/encode.py`
+reads the 680 symbols of `examples/encode_set.rs` (all 40 versions at all
+four levels twice, masks fixed and chosen, Kanji and ECI mixes; 40 random
+symbols of each 1D format with every option, 80 of Code 128) with
+zxing-cpp 3.2.2: all 680 read back as the text they were written from.
+
+**Speed and size** (`bench/encode/bench.mjs`, node 26; the time to make
+the module matrix, median of five rounds of at least 200 ms each):
+
+| input | version | ours, µs | qrcode-generator 2.0.4, µs | Nayuki 1.8.0, µs |
+|---|---|--:|--:|--:|
+| URL, M | 3 | 52 | 730 | 381 |
+| Wi-Fi, Q | 5 | 105 | 1,121 | 609 |
+| vCard, M | 10 | 301 | 2,905 | 1,553 |
+| order line with digits, M | 6 (theirs 9) | 132 | 2,334 | 1,251 |
+| 1 KB text, L | 22 | 1,027 | 10,742 | 5,069 |
+| 2,900 bytes, L | 40 | 3,126 | 33,060 | 14,728 |
+| 7,000 digits, L | 40 | 2,748 | 32,289 | 14,542 |
+| 1,250 bytes, H | 40 | 3,057 | 29,099 | 14,604 |
+
+| download | bytes | gzip -9 | brotli |
+|---|--:|--:|--:|
+| barcode-encode-qr.wasm + barcode-encode.js (minified) | 28,529 | 13,912 | 12,144 |
+| qr-code-styling 1.9.2 (what LimeKit loaded; bundles qrcode-generator) | 48,174 | 14,121 | 12,361 |
+| qrcode-generator 2.0.4 (minified) | 20,887 | 7,593 | 6,650 |
+| Nayuki 1.8.0 (minified) | 11,504 | 4,048 | 3,618 |
+
+So: 5 to 18 times faster than both, smaller versions on mixed content,
+and smaller than the library LimeKit replaces with it, but larger than a
+bare JavaScript QR encoder. Of the module's 24.7 KB about 5 KB is Rust's
+panic formatting, bounds-check failure paths and allocator (the same in
+every module built on stable Rust), and the bit writer is kept out of line
+(inlined, it was 4 KB more). The 1D encoder is its own build,
+`barcode-encode-1d.wasm` (20.0 KB, 9.1 KB gzipped), so a QR page does not
+fetch it.
+
+## Limits (0.3.0)
 
 - No Micro QR, rMQR, QR Model 1, Data Matrix, Aztec or PDF417; no
   EAN-2/EAN-5 add-ons, Code 93 or GS1 DataBar. Code 39 Full ASCII and
@@ -431,6 +541,10 @@ small image for QR alone and reads a third as many of the synthetic set.
 - Blur past about 0.6 module of standard deviation reads poorly in every
   format; codes on strongly curved surfaces read poorly in 1D, and in QR
   below version 7 (no alignment patterns to follow the curve).
+- The encoder writes no Micro QR, rMQR, Data Matrix or PDF417, no EAN-2/5
+  add-ons, and does not split long data into structured-append symbols
+  itself (it writes the header for a part it is given). Kanji mode needs a
+  Shift JIS map from the host.
 
 ## Testing
 
@@ -441,11 +555,15 @@ cargo run --release -p limetools-barcode --features testkit --example qr_rates  
 cargo run --release -p limetools-barcode --features testkit --example speed     # the speed table
 cargo run --release -p limetools-barcode --features testkit --example fixtures  # rewrite tests/fixtures
 cargo run --release -p limetools-barcode --features testkit --example qr_debug -- FILE.pgm  # the QR detector's view
+cargo run --release -p limetools-barcode --example encode_set -- bench/out/encode && python bench/encode.py  # the encoder against zxing-cpp
+(cd bench/encode && npm install) && node bench/encode/bench.mjs  # the QR encoder against qrcode-generator and Nayuki
 ```
 
-The `testkit` feature (never in the shipped module) holds an encoder for
-every format and the scene renderer. The encoder shares the decoder's
-symbol tables, so on its own it could not catch a wrong table entry;
+The `testkit` feature (never in the shipped module) holds the scene
+renderer, a test encoder for every 1D format (kept apart from
+`barcode::encode` so the two check each other) and, for QR, a thin wrapper
+over `barcode::encode::qr`. The encoders share the decoder's symbol
+tables, so on their own they could not catch a wrong table entry;
 `bench/compare.py` decodes its images with zxing-cpp too, which is the
 independent check: zxing-cpp read 310 of the 320 clean images, at least
 34 of 40 of every format. The QR encoder is checked the same way (zxing-cpp
@@ -477,6 +595,21 @@ and none of their code is used:
   the symbol tables, which are facts of the symbologies.
 - Heckbert's 1989 derivation of the square-to-quadrilateral projective map,
   used by the test kit's renderer for perspective.
+
+For the encoder:
+
+- **ISO/IEC 18004** (QR), **ISO/IEC 15420, 15417, 16388, 16390** and AIM's
+  Codabar specification for the symbols, their tables and the mask
+  penalty rules.
+- **Nayuki's QR Code generator** (MIT): the run-history way of scoring
+  finder-like patterns with the area outside the symbol as light, and its
+  optimal segmentation as the thing to beat (here exact in whole bits).
+- **ZXing** (Apache-2.0): its QR `Encoder` and `MinimalEncoder`, and its
+  1D writers (`Code128Writer`'s set choice, the Code 39 Full ASCII table).
+- **qrcode-generator** (Kazuhiko Arase, MIT): what LimeKit used through
+  qr-code-styling, and the speed and size baseline.
+- **libqrencode** (Kentaro Fukuchi, LGPL-2.1): its look-ahead segment
+  splitting, which the exact search replaces.
 
 For QR codes:
 

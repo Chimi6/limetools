@@ -14,7 +14,7 @@
 </head>
 <body>
 <h1>limetools barcode</h1>
-<p class="muted">Reads QR codes, EAN-13, EAN-8, UPC-A, UPC-E, Code 128, Code 39, ITF and Codabar in this page. Nothing is uploaded.</p>
+<p class="muted">Reads (and, below, writes) QR codes, EAN-13, EAN-8, UPC-A, UPC-E, Code 128, Code 39, ITF and Codabar in this page. Nothing is uploaded.</p>
 <p>
   <input type="file" id="file" accept="image/*">
   <button id="camera">Use the camera</button>
@@ -76,6 +76,57 @@
     };
     tick();
   });
+</script>
+
+<h2>Write a code</h2>
+<p class="muted">The encoder builds (barcode-encode-qr.wasm, barcode-encode-1d.wasm) with barcode-encode.js, drawn here as SVG.</p>
+<p>
+  <select id="wformat">
+    <option value="qr_code">QR code</option>
+    <option value="ean_13">EAN-13</option><option value="ean_8">EAN-8</option>
+    <option value="upc_a">UPC-A</option><option value="upc_e">UPC-E</option>
+    <option value="code_128">Code 128</option><option value="code_39">Code 39</option>
+    <option value="itf">ITF</option><option value="codabar">Codabar</option>
+  </select>
+  <input id="wtext" value="https://limekit.net" size="32">
+  <select id="wlevel"><option>L</option><option selected>M</option><option>Q</option><option>H</option></select>
+</p>
+<div id="wout"></div>
+<p id="winfo" class="muted"></p>
+<script type="module">
+  import { BarcodeWriter } from "./barcode-encode.js";
+  const writers = {};
+  const writer = (name) => (writers[name] ??= BarcodeWriter.load(new URL(name, import.meta.url)));
+  const $ = (id) => document.getElementById(id);
+  async function draw() {
+    const format = $("wformat").value;
+    const text = $("wtext").value;
+    try {
+      let svg;
+      if (format === "qr_code") {
+        const q = (await writer("./barcode-encode-qr.wasm")).qr(text, { ecLevel: $("wlevel").value });
+        let d = "";
+        for (let r = 0; r < q.size; r++) for (let c = 0; c < q.size; c++) if (q.isDark(r, c)) d += `M${c + 4} ${r + 4}h1v1h-1z`;
+        const side = q.size + 8;
+        svg = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${side} ${side}" width="${side * 6}" height="${side * 6}" shape-rendering="crispEdges"><rect width="100%" height="100%" fill="#fff"/><path d="${d}"/></svg>`;
+        $("winfo").textContent = `version ${q.version}, level ${q.ecLevel}, mask ${q.mask}, ${q.dataBits} of ${q.capacityBits} bits`;
+      } else {
+        const l = (await writer("./barcode-encode-1d.wasm")).linear(format, text);
+        const w = l.modules + l.quiet[0] + l.quiet[1];
+        let x = l.quiet[0];
+        let d = "";
+        l.widths.forEach((e, i) => { if (i % 2 === 0) d += `M${x} 0h${e}v40h-${e}z`; x += e; });
+        svg = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${w} 40" width="${w * 3}" height="120" shape-rendering="crispEdges"><rect width="100%" height="100%" fill="#fff"/><path d="${d}"/></svg>`;
+        $("winfo").textContent = `${l.text}, ${l.modules} modules wide`;
+      }
+      $("wout").innerHTML = svg;
+    } catch (e) {
+      $("wout").textContent = "";
+      $("winfo").textContent = e.message;
+    }
+  }
+  for (const id of ["wformat", "wtext", "wlevel"]) $(id).addEventListener("input", draw);
+  draw();
 </script>
 </body>
 </html>

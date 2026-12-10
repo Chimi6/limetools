@@ -1,6 +1,6 @@
 [package]
 name = "limetools-barcode"
-version = "0.2.0"
+version = "0.3.0"
 description = "QR code and 1D barcode decoder (EAN/UPC, Code 128, Code 39, ITF, Codabar) from RGBA pixels, written from scratch"
 edition.workspace = true
 rust-version.workspace = true
