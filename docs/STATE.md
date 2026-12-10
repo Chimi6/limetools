@@ -5,6 +5,30 @@ Update this file in the same commit as the change it describes.
 
 ## Now
 
+- 2026-12-10: **imagefx 0.1.0** (`crates/imagefx`, `wasm/imagefx`): colour
+  quantisation, dithering and a streaming animated-GIF encoder for
+  LimeKit's Video to GIF and GIF Maker (taking them off FFmpeg) and, later,
+  Pixel Studio's GIF export (palette-exact indexed frames are supported
+  now; Pixel Studio itself is unchanged).
+  - Method: histogram at full precision (exact means when reduced);
+    palette in Oklab by variance-minimising splits then k-means with
+    Orchard search; remapping through a 64³ cell cache with
+    Floyd–Steinberg, Atkinson, Bayer or blue noise, error diffusion damped
+    against speckles; temporal stability (keep the colour on screen when
+    within `quality`'s tolerance); encoder writes only changed
+    rectangles, unchanged pixels as transparent or as colour (smaller
+    wins), merges still frames, clears with disposal 2, trie LZW with
+    deferred clear.
+  - Measured (`bench/gif/compare.mjs`, four 5 s 480x270 clips): 8 to 26%
+    smaller than FFmpeg's palettegen/paletteuse on three (same size on
+    the fourth) with 0.5 to 2.7 dB more PSNR and lower blurred CIEDE2000; 0.4 to 0.65 s a clip as
+    WebAssembly under node. ImageMagick is a little smaller on two clips,
+    with worse CIEDE2000 on all four, three times slower and unable to
+    write 15 fps delays.
+  - Module 78,378 bytes, 30,466 gzipped, budget 90,000; `opt-level "s"`
+    (`3` and `+simd128` measured, no gain).
+  - Known gaps: one-bit transparency only (no PNG-8 alpha quantiser yet),
+    no resampling, no lossy LZW.
 - 2026-12-10: **barcode 0.1.0**, the first module (`crates/barcode`,
   `wasm/barcode`). A 1D decoder written from scratch for LimeKit's Barcode
   Scanner in browsers without `BarcodeDetector`. Not yet wired into

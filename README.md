@@ -19,6 +19,7 @@ smaller, more robust. Nothing is wrapped or vendored.
 
 | module | what it does | size (gzipped) | latest |
 |---|---|--:|---|
+| [`imagefx`](crates/imagefx/README.md) | Palette quantisation (Oklab), five dithering methods and a streaming animated-GIF encoder that writes only what changes: a 5 s 480x270 clip in about 0.6 s, up to 26% smaller than FFmpeg's palettegen/paletteuse at higher quality | 30 KB | 0.1.0 |
 | [`barcode`](crates/barcode/README.md) | Reads EAN-13, EAN-8, UPC-A, UPC-E, Code 128, Code 39, ITF and Codabar from RGBA pixels: any angle, blur, poor light, several per image; a 1280x720 camera frame in 3 to 7 ms | 29 KB | 0.1.0 |
 
 Next on the list (`docs/ROADMAP.md`): QR decoding, a barcode encoder,
@@ -49,6 +50,8 @@ wasm/<module>/     the wasm32 export layer, the JavaScript loader, a node
 scripts/           check-wasm.sh (build, smoke, size budget), package.sh
                    (release zip), check-versions.sh, changelog-section.sh
 bench/compare.py   test-time comparison with zxing-cpp (never shipped)
+bench/gif/         test-time GIF encoder comparison (FFmpeg, ImageMagick,
+                   gifenc, gifski, gifsicle when installed; never shipped)
 docs/              STATE.md (now), ROADMAP.md (next), RELEASING.md,
                    CONTRIBUTING.md
 ```

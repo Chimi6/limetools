@@ -1,0 +1,467 @@
+//! A streaming animated-GIF (GIF89a) encoder over palette-indexed frames.
+//!
+//! Frames arrive one at a time as a full-size array of codes: a palette
+//! index, `KEEP` (show what is already there) or `CLEAR` (transparent).
+//! The encoder keeps the picture the viewer sees, and for every frame:
+//!
+//! - writes only the rectangle that changed (pixels whose colour equals
+//!   what is displayed are dropped from the frame, whatever code they came
+//!   with);
+//! - inside it, encodes unchanged pixels both as the transparent index and
+//!   as their colour, and keeps whichever compresses smaller (long
+//!   transparent runs usually win; a frame where nearly everything changed
+//!   is often smaller without them);
+//! - merges a frame that changes nothing into the previous frame's delay;
+//! - turns pixels transparent (opaque before) by giving the previous frame
+//!   the "restore to background" disposal, widened to cover them, which is
+//!   why one frame is held back until the next arrives;
+//! - uses the smallest LZW code size the frame's indices allow, and
+//!   rounds delays to centiseconds without drift (a 15 fps clip gets 7, 7,
+//!   6, ... not 7 every frame), never below 2 (browsers play 0 and 1 as 10).
+
+use crate::lzw::LzwEncoder;
+use crate::palette::ColorIndex;
+use crate::remap::{CLEAR, KEEP};
+use alloc::vec;
+use alloc::vec::Vec;
+
+/// Settings for a GIF.
+#[derive(Clone, Debug)]
+pub struct GifOptions {
+    pub width: u16,
+    pub height: u16,
+    /// `-1`: play once (no loop extension); `0`: loop forever; `n`: repeat
+    /// `n` more times.
+    pub repeat: i32,
+    /// One palette for every frame (written as the global colour table). At
+    /// most 255 colours if frames need transparency or the frame-difference
+    /// optimisation: the next index is then the transparent one.
+    pub global_palette: Option<Vec<[u8; 3]>>,
+    /// Write only what changed from frame to frame (on by default). Off,
+    /// every frame is written whole.
+    pub optimize: bool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+struct Rect {
+    x0: usize,
+    y0: usize,
+    x1: usize,
+    y1: usize,
+}
+
+impl Rect {
+    fn empty() -> Self {
+        Rect {
+            x0: usize::MAX,
+            y0: usize::MAX,
+            x1: 0,
+            y1: 0,
+        }
+    }
+    fn is_empty(&self) -> bool {
+        self.x0 >= self.x1 || self.y0 >= self.y1
+    }
+    #[inline(always)]
+    fn add(&mut self, x: usize, y: usize) {
+        self.x0 = self.x0.min(x);
+        self.y0 = self.y0.min(y);
+        self.x1 = self.x1.max(x + 1);
+        self.y1 = self.y1.max(y + 1);
+    }
+    fn union(&self, o: &Rect) -> Rect {
+        if self.is_empty() {
+            return *o;
+        }
+        if o.is_empty() {
+            return *self;
+        }
+        Rect {
+            x0: self.x0.min(o.x0),
+            y0: self.y0.min(o.y0),
+            x1: self.x1.max(o.x1),
+            y1: self.y1.max(o.y1),
+        }
+    }
+}
+
+struct Pending {
+    rect: Rect,
+    /// The frame's codes, full size, already reduced to `KEEP` wherever the
+    /// colour does not change.
+    codes: Vec<u16>,
+    /// `None`: the global palette.
+    palette: Option<Vec<[u8; 3]>>,
+    end_ms: u64,
+    disposal: u8,
+}
+
+/// The encoder. `push` frames, `take` the bytes written so far whenever
+/// convenient (streaming), and `finish`.
+pub struct GifEncoder {
+    options: GifOptions,
+    w: usize,
+    h: usize,
+    out: Vec<u8>,
+    header_written: bool,
+    finished: bool,
+    /// What the viewer sees once the pending frame is shown.
+    canvas: Vec<u32>,
+    /// What the next frame is drawn over (the canvas after the pending
+    /// frame's disposal).
+    base: Vec<u32>,
+    /// Scratch for the canvas after the frame being pushed.
+    next: Vec<u32>,
+    prepared: bool,
+    /// The pending frame's disposal changed to clear pixels for the next.
+    must_emit: bool,
+    pending: Option<Pending>,
+    time_ms: u64,
+    emitted_cs: u64,
+    frames_written: usize,
+    lzw: LzwEncoder,
+    scratch: [Vec<u8>; 2],
+}
+
+/// `0` for transparent, else `0xff00_0000 | rgb`.
+#[inline(always)]
+fn pack(c: [u8; 3]) -> u32 {
+    0xff00_0000 | (c[0] as u32) << 16 | (c[1] as u32) << 8 | c[2] as u32
+}
+
+/// Colour table size bits for at least `n` entries (2 to 256).
+fn table_bits(n: usize) -> u32 {
+    let mut bits = 1;
+    while (1usize << bits) < n && bits < 8 {
+        bits += 1;
+    }
+    bits
+}
+
+impl GifEncoder {
+    pub fn new(options: GifOptions) -> Self {
+        let (w, h) = (
+            options.width.max(1) as usize,
+            options.height.max(1) as usize,
+        );
+        GifEncoder {
+            w,
+            h,
+            out: Vec::new(),
+            header_written: false,
+            finished: false,
+            canvas: vec![0; w * h],
+            base: vec![0; w * h],
+            next: Vec::new(),
+            prepared: false,
+            must_emit: false,
+            pending: None,
+            time_ms: 0,
+            emitted_cs: 0,
+            frames_written: 0,
+            lzw: LzwEncoder::new(),
+            scratch: [Vec::new(), Vec::new()],
+            options,
+        }
+    }
+
+    pub fn width(&self) -> usize {
+        self.w
+    }
+
+    pub fn height(&self) -> usize {
+        self.h
+    }
+
+    /// Frames written to the output so far (merged frames count once; the
+    /// last pushed frame is held back until the next push or `finish`).
+    pub fn frames_written(&self) -> usize {
+        self.frames_written
+    }
+
+    /// Readies the next frame, whose transparent pixels `transparent(i)`
+    /// gives, and returns what it will be drawn over: per pixel `0`
+    /// (transparent) or `0xff00_0000 | rgb`. A remapper uses this to keep
+    /// colours already on screen. Optional: `push` calls it when needed.
+    pub fn prepare(&mut self, transparent: impl Fn(usize) -> bool) -> &[u32] {
+        self.base.copy_from_slice(&self.canvas);
+        self.must_emit = false;
+        let mut cleared = Rect::empty();
+        for y in 0..self.h {
+            for x in 0..self.w {
+                let i = y * self.w + x;
+                if self.canvas[i] != 0 && transparent(i) {
+                    cleared.add(x, y);
+                }
+            }
+        }
+        if let (false, Some(p)) = (cleared.is_empty(), &mut self.pending) {
+            p.disposal = 2;
+            p.rect = p.rect.union(&cleared);
+            let r = p.rect;
+            for y in r.y0..r.y1 {
+                self.base[y * self.w + r.x0..y * self.w + r.x1]
+                    .iter_mut()
+                    .for_each(|c| *c = 0);
+            }
+            self.must_emit = true;
+        }
+        self.prepared = true;
+        &self.base
+    }
+
+    /// Adds a frame: `codes` holds `width * height` values, each an index
+    /// into `palette` (or the global palette when `palette` is `None`),
+    /// `KEEP` or `CLEAR`. It is shown for `delay_ms` milliseconds.
+    pub fn push(&mut self, codes: &[u16], palette: Option<&[[u8; 3]]>, delay_ms: u32) {
+        assert!(!self.finished, "push after finish");
+        let n = self.w * self.h;
+        assert!(codes.len() >= n, "codes smaller than the frame");
+        if !self.prepared {
+            self.prepare(|i| codes[i] == CLEAR);
+        }
+        self.prepared = false;
+        let colors: &[[u8; 3]] = match palette {
+            Some(p) => p,
+            None => self.options.global_palette.as_deref().unwrap_or(&[]),
+        };
+        let mut frame = Vec::with_capacity(n);
+        let mut rect = Rect::empty();
+        let mut next = core::mem::take(&mut self.next);
+        next.clear();
+        next.resize(n, 0);
+        for y in 0..self.h {
+            for x in 0..self.w {
+                let i = y * self.w + x;
+                let base = self.base[i];
+                let c = codes[i];
+                let color = match c {
+                    KEEP => base,
+                    CLEAR => 0,
+                    j => colors.get(j as usize).map_or(0xff00_0000, |&rgb| pack(rgb)),
+                };
+                next[i] = color;
+                if color == base && (self.options.optimize || c == KEEP) {
+                    frame.push(KEEP);
+                    if !self.options.optimize {
+                        rect.add(x, y);
+                    }
+                } else {
+                    rect.add(x, y);
+                    frame.push(if color == 0 { CLEAR } else { c });
+                }
+            }
+        }
+        let end = self.time_ms + delay_ms as u64;
+        self.time_ms = end;
+        if !self.options.optimize {
+            rect = Rect {
+                x0: 0,
+                y0: 0,
+                x1: self.w,
+                y1: self.h,
+            };
+        }
+        if let (true, Some(p)) = (rect.is_empty() && !self.must_emit, &mut self.pending) {
+            // Nothing changed: the previous frame stays up longer.
+            p.end_ms = end;
+            self.next = next;
+            return;
+        }
+        if rect.is_empty() {
+            // Nothing to draw, but a frame must exist (the first frame, or
+            // the one whose arrival clears pixels): one unchanged pixel.
+            rect = Rect {
+                x0: 0,
+                y0: 0,
+                x1: 1,
+                y1: 1,
+            };
+        }
+        if let Some(p) = self.pending.take() {
+            // `self.canvas` still shows the pending frame here.
+            self.write_frame(&p);
+        }
+        self.next = core::mem::replace(&mut self.canvas, next);
+        self.pending = Some(Pending {
+            rect,
+            codes: frame,
+            palette: palette.map(|p| p.to_vec()),
+            end_ms: end,
+            disposal: 1,
+        });
+    }
+
+    fn write_header(&mut self) {
+        let o = &mut self.out;
+        o.extend_from_slice(b"GIF89a");
+        o.extend_from_slice(&(self.w as u16).to_le_bytes());
+        o.extend_from_slice(&(self.h as u16).to_le_bytes());
+        match &self.options.global_palette {
+            Some(p) => {
+                let bits = table_bits((p.len() + 1).min(256));
+                o.push(0x80 | 0x70 | (bits - 1) as u8);
+                o.push(0);
+                o.push(0);
+                for i in 0..1usize << bits {
+                    o.extend_from_slice(&p.get(i).copied().unwrap_or([0; 3]));
+                }
+            }
+            None => {
+                o.push(0x70);
+                o.push(0);
+                o.push(0);
+            }
+        }
+        if self.options.repeat >= 0 {
+            o.extend_from_slice(&[0x21, 0xff, 0x0b]);
+            o.extend_from_slice(b"NETSCAPE2.0");
+            o.extend_from_slice(&[0x03, 0x01]);
+            o.extend_from_slice(&(self.options.repeat.min(65535) as u16).to_le_bytes());
+            o.push(0);
+        }
+        self.header_written = true;
+    }
+
+    /// Writes a held-back frame (while `canvas` shows it).
+    fn write_frame(&mut self, p: &Pending) {
+        if !self.header_written {
+            self.write_header();
+        }
+        let global = self.options.global_palette.as_deref().unwrap_or(&[]);
+        let colors: &[[u8; 3]] = p.palette.as_deref().unwrap_or(global);
+        let transparent = if colors.len() < 256 {
+            Some(colors.len() as u8)
+        } else {
+            None
+        };
+        let t = transparent.unwrap_or(0);
+        let r = p.rect;
+        let (rw, rh) = (r.x1 - r.x0, r.y1 - r.y0);
+
+        // Variant A: unchanged pixels transparent. Variant B: unchanged
+        // pixels in their own colour where the palette has it.
+        let mut a = core::mem::take(&mut self.scratch[0]);
+        let mut b = core::mem::take(&mut self.scratch[1]);
+        a.clear();
+        b.clear();
+        let index = ColorIndex::new(colors);
+        let (mut max_a, mut max_b) = (0u8, 0u8);
+        for y in r.y0..r.y1 {
+            for x in r.x0..r.x1 {
+                let i = y * self.w + x;
+                let (va, vb) = match p.codes[i] {
+                    KEEP => {
+                        let shown = self.canvas[i];
+                        let own = if shown == 0 {
+                            None
+                        } else {
+                            index.get(shown & 0xff_ffff).map(|j| j as u8)
+                        };
+                        match (transparent, own) {
+                            (Some(t), own) => (t, own.unwrap_or(t)),
+                            (None, Some(v)) => (v, v),
+                            (None, None) => {
+                                let v = nearest(colors, shown);
+                                (v, v)
+                            }
+                        }
+                    }
+                    CLEAR => (t, t),
+                    j => (j as u8, j as u8),
+                };
+                max_a = max_a.max(va);
+                max_b = max_b.max(vb);
+                a.push(va);
+                b.push(vb);
+            }
+        }
+        let mut data = Vec::new();
+        self.lzw.encode(&a, code_size(max_a), &mut data);
+        if a != b {
+            let mut data_b = Vec::new();
+            self.lzw.encode(&b, code_size(max_b), &mut data_b);
+            if data_b.len() < data.len() {
+                data = data_b;
+            }
+        }
+        // Index `t` is never a colour, so flagging it costs nothing.
+        let t_flag = transparent.is_some();
+
+        // Graphic control extension.
+        let end_cs = (p.end_ms + 5) / 10;
+        let delay = end_cs.saturating_sub(self.emitted_cs).clamp(2, 65535);
+        self.emitted_cs += delay;
+        let o = &mut self.out;
+        o.extend_from_slice(&[0x21, 0xf9, 0x04]);
+        o.push((p.disposal << 2) | t_flag as u8);
+        o.extend_from_slice(&(delay as u16).to_le_bytes());
+        o.push(t);
+        o.push(0);
+        // Image descriptor and local colour table.
+        o.push(0x2c);
+        for v in [r.x0, r.y0, rw, rh] {
+            o.extend_from_slice(&(v as u16).to_le_bytes());
+        }
+        match &p.palette {
+            Some(pal) => {
+                let bits = table_bits((pal.len() + 1).min(256));
+                o.push(0x80 | (bits - 1) as u8);
+                for i in 0..1usize << bits {
+                    o.extend_from_slice(&pal.get(i).copied().unwrap_or([0; 3]));
+                }
+            }
+            None => o.push(0),
+        }
+        o.extend_from_slice(&data);
+        self.scratch = [a, b];
+        self.frames_written += 1;
+    }
+
+    /// The bytes written since the last `take` (the GIF so far, in order).
+    pub fn take(&mut self) -> Vec<u8> {
+        core::mem::take(&mut self.out)
+    }
+
+    /// Writes the held-back frame and the trailer; returns the remaining
+    /// bytes. An encoder given no frames writes a 1x1-pixel-transparent GIF
+    /// of its size.
+    pub fn finish(&mut self) -> Vec<u8> {
+        if self.finished {
+            return Vec::new();
+        }
+        if self.pending.is_none() {
+            let n = self.w * self.h;
+            let codes = vec![CLEAR; n];
+            self.push(&codes, Some(&[]), 0);
+        }
+        if let Some(p) = self.pending.take() {
+            self.write_frame(&p);
+        }
+        self.out.push(0x3b);
+        self.finished = true;
+        self.take()
+    }
+}
+
+fn code_size(max: u8) -> u8 {
+    let mut bits = 2;
+    while bits < 8 && (max as u32) >= 1 << bits {
+        bits += 1;
+    }
+    bits
+}
+
+fn nearest(colors: &[[u8; 3]], c: u32) -> u8 {
+    let rgb = [(c >> 16) as u8, (c >> 8) as u8, c as u8];
+    let mut best = (0usize, u32::MAX);
+    for (i, p) in colors.iter().enumerate() {
+        let d: u32 = (0..3)
+            .map(|k| (p[k] as i32 - rgb[k] as i32).unsigned_abs().pow(2))
+            .sum();
+        if d < best.1 {
+            best = (i, d);
+        }
+    }
+    best.0 as u8
+}

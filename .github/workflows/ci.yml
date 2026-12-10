@@ -63,5 +63,9 @@ jobs:
           node-version: 22
       - uses: Swatinem/rust-cache@v2
       - run: ./scripts/check-versions.sh
-      - run: cargo clippy --release --target wasm32-unknown-unknown -p limetools-barcode-wasm -- -D warnings
+      - name: clippy for wasm32, every module
+        run: |
+          for d in wasm/*/; do
+            cargo clippy --release --target wasm32-unknown-unknown -p "limetools-$(basename "$d")-wasm" -- -D warnings
+          done
       - run: ./scripts/check-wasm.sh

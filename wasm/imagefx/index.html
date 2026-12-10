@@ -1,0 +1,112 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>limetools imagefx</title>
+<style>
+  body { font: 16px/1.5 system-ui, sans-serif; max-width: 52rem; margin: 2rem auto; padding: 0 1rem; color: #1d2b1f; }
+  img { max-width: 100%; border-radius: 8px; background: #eef3ee; }
+  button, input, select { font: inherit; }
+  label { margin-right: 1rem; }
+  .muted { color: #5b6b5d; }
+</style>
+</head>
+<body>
+<h1>limetools imagefx</h1>
+<p class="muted">Turns a short video or a set of images into an animated GIF in this page. Nothing is uploaded.</p>
+<p>
+  <input type="file" id="file" accept="video/*,image/*" multiple>
+</p>
+<p>
+  <label>Width <input type="number" id="width" value="480" min="16" max="1920" step="16"></label>
+  <label>fps <input type="number" id="fps" value="15" min="1" max="50"></label>
+  <label>Seconds (video) <input type="number" id="seconds" value="5" min="1" max="30"></label>
+  <label>Dither <select id="dither"></select></label>
+  <label>Quality <input type="number" id="quality" value="90" min="1" max="100"></label>
+</p>
+<p><button id="go" disabled>Make GIF</button> <span id="status" class="muted">Loading…</span></p>
+<p><img id="out" alt=""></p>
+<p><a id="save" download="animation.gif" hidden>Download the GIF</a></p>
+<script type="module">
+  import { ImageFx, DITHER } from "./imagefx.js";
+  const fx = await ImageFx.load(new URL("./imagefx.wasm", import.meta.url));
+  const $ = (id) => document.getElementById(id);
+  $("dither").replaceChildren(...DITHER.map((d) => Object.assign(document.createElement("option"), { value: d, textContent: d, selected: d === "floyd-steinberg" })));
+  $("status").textContent = `Ready (module ${fx.version}).`;
+  $("file").onchange = () => { $("go").disabled = !$("file").files.length; };
+
+  // Frames as ImageData at the chosen width: a video is seeked frame by
+  // frame and drawn; images are letterboxed to the first one's shape.
+  async function* frames(files, width, fps, seconds) {
+    const canvas = document.createElement("canvas");
+    const ctx = canvas.getContext("2d", { willReadFrequently: true });
+    if (files[0].type.startsWith("video/")) {
+      const video = document.createElement("video");
+      video.muted = true;
+      video.src = URL.createObjectURL(files[0]);
+      await new Promise((ok, fail) => { video.onloadeddata = ok; video.onerror = () => fail(new Error("this browser cannot decode the video")); });
+      canvas.width = width;
+      canvas.height = Math.round((video.videoHeight / video.videoWidth) * width);
+      const n = Math.max(1, Math.floor(Math.min(seconds, video.duration || seconds) * fps));
+      for (let k = 0; k < n; k++) {
+        video.currentTime = k / fps;
+        await new Promise((ok) => { video.onseeked = ok; });
+        ctx.drawImage(video, 0, 0, canvas.width, canvas.height);
+        yield ctx.getImageData(0, 0, canvas.width, canvas.height);
+      }
+      URL.revokeObjectURL(video.src);
+      return;
+    }
+    for (const [k, file] of [...files].entries()) {
+      const bitmap = await createImageBitmap(file);
+      if (k === 0) {
+        canvas.width = width;
+        canvas.height = Math.round((bitmap.height / bitmap.width) * width);
+      }
+      const s = Math.min(canvas.width / bitmap.width, canvas.height / bitmap.height);
+      ctx.fillStyle = "#fff";
+      ctx.fillRect(0, 0, canvas.width, canvas.height);
+      ctx.drawImage(bitmap, (canvas.width - bitmap.width * s) / 2, (canvas.height - bitmap.height * s) / 2, bitmap.width * s, bitmap.height * s);
+      bitmap.close();
+      yield ctx.getImageData(0, 0, canvas.width, canvas.height);
+    }
+  }
+
+  $("go").onclick = async () => {
+    $("go").disabled = true;
+    try {
+      const fps = Number($("fps").value);
+      const t0 = performance.now();
+      const all = [];
+      for await (const f of frames($("file").files, Number($("width").value), fps, Number($("seconds").value))) {
+        all.push(f);
+        $("status").textContent = `Reading frame ${all.length}…`;
+      }
+      const t1 = performance.now();
+      const gif = fx.createGif(all[0].width, all[0].height, { dither: $("dither").value, quality: Number($("quality").value) });
+      for (const f of all) gif.observe(f);
+      const parts = [];
+      let time = 0;
+      for (const f of all) {
+        const next = time + 1000 / fps;
+        gif.addFrame(f, { delay: Math.round(next) - Math.round(time) });
+        time = next;
+        parts.push(gif.take());
+      }
+      parts.push(gif.finish());
+      const blob = new Blob(parts, { type: "image/gif" });
+      const url = URL.createObjectURL(blob);
+      $("out").src = url;
+      $("save").href = url;
+      $("save").hidden = false;
+      $("status").textContent = `${all.length} frames, ${(blob.size / 1024).toFixed(0)} KB: read in ${(t1 - t0).toFixed(0)} ms, encoded in ${(performance.now() - t1).toFixed(0)} ms`;
+    } catch (e) {
+      $("status").textContent = e.message;
+    } finally {
+      $("go").disabled = false;
+    }
+  };
+</script>
+</body>
+</html>
