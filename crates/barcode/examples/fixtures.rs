@@ -4,6 +4,7 @@
 //! cargo run --release -p limetools-barcode --features testkit --example fixtures
 
 use barcode::Format;
+use barcode::testkit::qr::{self, Level, QrPlacement, Segment};
 use barcode::testkit::{Placement, Rng, Scene, encode, expected_text};
 use std::fmt::Write as _;
 
@@ -258,5 +259,180 @@ fn main() {
         s.noise(fx.noise, &mut rng);
         std::fs::write(format!("{dir}/{}.pgm", fx.name), s.to_pgm()).unwrap();
     }
+    qr_fixtures(dir, fixtures.len(), &mut manifest);
     std::fs::write(format!("{dir}/expected.tsv"), manifest).unwrap();
+}
+
+/// A QR symbol in a fixture: its segments, the text a browser shows for
+/// it, and where it sits.
+struct QrCode {
+    segments: Vec<Segment>,
+    level: Level,
+    text: &'static str,
+    p: QrPlacement,
+}
+
+fn qr_code(segments: Vec<Segment>, level: Level, text: &'static str, p: QrPlacement) -> QrCode {
+    QrCode {
+        segments,
+        level,
+        text,
+        p,
+    }
+}
+
+/// The QR fixtures, after the 1D ones (seeds continue from `first`). Each
+/// QR line of `expected.tsv` carries the text a browser shows (the
+/// JavaScript side decodes Shift JIS and other sets with `TextDecoder`)
+/// and, fourth, the symbol's bytes in hex, which the Rust test compares.
+fn qr_fixtures(dir: &str, first: usize, manifest: &mut String) {
+    let bytes = |t: &str| Segment::Bytes(t.as_bytes().to_vec());
+    let at = |cx: f32, cy: f32, module: f32, angle_deg: f32| QrPlacement {
+        cx,
+        cy,
+        module,
+        angle: angle_deg.to_radians(),
+        dark: 30.0,
+        light: 225.0,
+        ..QrPlacement::default()
+    };
+    type Fixture = (
+        &'static str,
+        usize,
+        usize,
+        Vec<QrCode>,
+        Vec<(Format, &'static str)>,
+    );
+    let list: Vec<Fixture> = vec![
+        (
+            "qr-tilted",
+            420,
+            360,
+            vec![qr_code(
+                vec![bytes("https://limekit.app/tools/qr?x=42")],
+                Level::M,
+                "https://limekit.app/tools/qr?x=42",
+                QrPlacement {
+                    yaw: 0.25,
+                    pitch: 0.1,
+                    ..at(210.0, 180.0, 3.4, 25.0)
+                },
+            )],
+            vec![],
+        ),
+        (
+            "qr-inverted",
+            360,
+            300,
+            vec![qr_code(
+                vec![Segment::Alnum(b"LIGHT ON DARK 2026".to_vec())],
+                Level::Q,
+                "LIGHT ON DARK 2026",
+                QrPlacement {
+                    inverted: true,
+                    ..at(180.0, 150.0, 4.0, -10.0)
+                },
+            )],
+            vec![],
+        ),
+        (
+            "qr-mirrored",
+            300,
+            260,
+            vec![qr_code(
+                vec![bytes("mirror, mirror")],
+                Level::H,
+                "mirror, mirror",
+                QrPlacement {
+                    mirrored: true,
+                    ..at(150.0, 130.0, 4.0, 160.0)
+                },
+            )],
+            vec![],
+        ),
+        (
+            "qr-kanji-eci",
+            360,
+            300,
+            vec![qr_code(
+                vec![
+                    Segment::Kanji(vec![0x935f, 0x9094]),
+                    Segment::Eci(26),
+                    bytes(" Grüße"),
+                ],
+                Level::M,
+                "点数 Grüße",
+                at(180.0, 150.0, 4.0, 5.0),
+            )],
+            vec![],
+        ),
+        (
+            "qr-two-and-ean",
+            640,
+            420,
+            vec![
+                qr_code(
+                    vec![bytes("LEFT")],
+                    Level::L,
+                    "LEFT",
+                    at(140.0, 130.0, 3.5, -20.0),
+                ),
+                qr_code(
+                    vec![bytes("https://example.com/right")],
+                    Level::M,
+                    "https://example.com/right",
+                    at(470.0, 140.0, 3.2, 40.0),
+                ),
+            ],
+            vec![(Format::Ean13, "590123412345")],
+        ),
+    ];
+    for (k, (name, w, h, codes, linear)) in list.iter().enumerate() {
+        let mut rng = Rng::new(4242 + (first + k) as u64);
+        let mut s = Scene::cluttered(*w, *h, &mut rng);
+        for c in codes {
+            let sym = qr::encode_segments(&c.segments, c.level, 1, None).expect("encodable");
+            qr::draw(&mut s, &sym, &c.p);
+            let payload: Vec<u8> = c
+                .segments
+                .iter()
+                .flat_map(|seg| match seg {
+                    Segment::Bytes(b) | Segment::Numeric(b) | Segment::Alnum(b) => b.clone(),
+                    Segment::Kanji(k) => {
+                        k.iter().flat_map(|&c| [(c >> 8) as u8, c as u8]).collect()
+                    }
+                    _ => Vec::new(),
+                })
+                .collect();
+            let hex: String = payload.iter().map(|b| format!("{b:02x}")).collect();
+            let _ = writeln!(manifest, "{name}.pgm\tqr_code\t{}\t{hex}", c.text);
+        }
+        for &(format, text) in linear {
+            let widths = encode(format, text, 2.6).expect("encodable");
+            let total: f32 = widths.iter().sum();
+            s.draw(
+                &widths,
+                &Placement {
+                    cx: *w as f32 * 0.5,
+                    cy: *h as f32 * 0.8,
+                    module: 1.9,
+                    height: (total * 1.9 * 0.3).max(36.0),
+                    angle: 0.05,
+                    dark: 30.0,
+                    light: 225.0,
+                    ..Placement::default()
+                },
+            );
+            let _ = writeln!(
+                manifest,
+                "{name}.pgm\t{}\t{}",
+                format.name(),
+                expected_text(format, text)
+            );
+        }
+        s.blur(0.8);
+        s.uneven_light(0.3, rng.range(0.0, 6.0));
+        s.noise(3.0, &mut rng);
+        std::fs::write(format!("{dir}/{name}.pgm"), s.to_pgm()).unwrap();
+    }
 }

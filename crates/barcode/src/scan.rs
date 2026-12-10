@@ -327,9 +327,24 @@ impl Workspace {
         }
     }
 
+    /// The runs of the last reading with light and dark swapped: a code
+    /// printed light on dark (on a dark package, a phone screen in dark
+    /// mode) reads as an ordinary one.
+    pub fn invert(&mut self, line: &Line) -> bool {
+        if self.edges.len() < 12 {
+            return false;
+        }
+        self.build_runs_as(line, true);
+        true
+    }
+
     fn build_runs(&mut self, line: &Line) {
+        self.build_runs_as(line, false);
+    }
+
+    fn build_runs_as(&mut self, line: &Line, inverted: bool) {
         let end = (line.len - 1) as f32;
-        let first_light = self.extrema[0].1;
+        let first_light = self.extrema[0].1 != inverted;
         let last_light = (self.edges.len() % 2 == 0) == first_light;
         fill(
             &mut self.forward,

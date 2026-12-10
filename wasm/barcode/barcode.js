@@ -7,6 +7,10 @@
 //   const found = reader.decode(ctx.getImageData(0, 0, w, h));
 //   // [{ format: "ean_13", text: "5901234123457", rawValue, bytes, gs1,
 //   //    cornerPoints: [{x, y} x4], boundingBox: {x, y, width, height}, lines }]
+//   // A QR code also has `qr: { version, ecLevel, mask, mirrored, inverted,
+//   // sequence: { index, total, parity } | null, corrected }`; its text is
+//   // decoded here from the symbol's bytes and character sets (Shift JIS for
+//   // Kanji, ECI-named sets) with TextDecoder.
 //
 // Each result carries both this module's names (`text`, `corners`) and the
 // Shape Detection API's (`rawValue`, `cornerPoints`, `boundingBox`), so it
@@ -20,7 +24,7 @@
 // instance is dropped and a fresh one made from the compiled module; that
 // call throws, and later calls work as before.
 
-export const FORMATS = ["ean_13", "ean_8", "upc_a", "upc_e", "code_128", "code_39", "itf", "codabar"];
+export const FORMATS = ["ean_13", "ean_8", "upc_a", "upc_e", "code_128", "code_39", "itf", "codabar", "qr_code"];
 
 export class BarcodeReader {
   /** `source` is a URL, a Response, an ArrayBuffer, or a Uint8Array of `barcode.wasm`. */
@@ -119,15 +123,51 @@ function toResult(r) {
   const ys = cornerPoints.map((p) => p.y);
   const x = Math.min(...xs);
   const y = Math.min(...ys);
-  return {
+  const bytes = Uint8Array.from(r.bytes);
+  const text = r.qr ? qrText(bytes, r.qr.chunks) : r.text;
+  const result = {
     format: r.format,
-    text: r.text,
-    rawValue: r.text,
-    bytes: Uint8Array.from(r.bytes),
+    text,
+    rawValue: text,
+    bytes,
     gs1: r.gs1,
     corners: cornerPoints,
     cornerPoints,
     boundingBox: { x, y, width: Math.max(...xs) - x, height: Math.max(...ys) - y },
     lines: r.lines,
   };
+  if (r.qr) {
+    const q = r.qr;
+    result.qr = {
+      version: q.version,
+      ecLevel: q.ec,
+      mask: q.mask,
+      mirrored: q.mirrored,
+      inverted: q.inverted,
+      sequence: q.sequence && { index: q.sequence[0], total: q.sequence[1], parity: q.sequence[2] },
+      corrected: q.corrected,
+    };
+  }
+  return result;
+}
+
+const decoders = new Map();
+
+/** A QR code's bytes as text, each run in its character set. */
+function qrText(bytes, chunks) {
+  let text = "";
+  for (const [label, start, end] of chunks) {
+    const part = bytes.subarray(start, end);
+    let decoder = decoders.get(label);
+    if (decoder === undefined && label !== "latin1") {
+      try {
+        decoder = new TextDecoder(label);
+      } catch {
+        decoder = null; // a set this browser lacks: read as ISO-8859-1
+      }
+      decoders.set(label, decoder);
+    }
+    text += decoder ? decoder.decode(part) : String.fromCharCode(...part);
+  }
+  return text;
 }

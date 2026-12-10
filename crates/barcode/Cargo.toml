@@ -48,3 +48,11 @@ required-features = ["testkit"]
 [[example]]
 name = "debug_pgm"
 required-features = ["testkit"]
+
+[[example]]
+name = "qr_debug"
+required-features = ["testkit"]
+
+[[example]]
+name = "qr_rates"
+required-features = ["testkit"]

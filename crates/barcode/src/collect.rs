@@ -93,10 +93,20 @@ pub fn run(img: &Gray, options: &Options, ws: &mut Workspace) -> Vec<Barcode> {
         decode::decode(&ws.line.forward, options.formats, &mut ws.hits);
         let mut forward = ws.hits.len();
         decode::decode(&ws.line.backward, options.formats, &mut ws.hits);
+        if ws.hits.is_empty() && ws.line.invert(&line) {
+            decode::decode(&ws.line.forward, options.formats, &mut ws.hits);
+            forward = ws.hits.len();
+            decode::decode(&ws.line.backward, options.formats, &mut ws.hits);
+        }
         if ws.hits.is_empty() && ws.line.reread(&line, 0.3) {
             decode::decode(&ws.line.forward, options.formats, &mut ws.hits);
             forward = ws.hits.len();
             decode::decode(&ws.line.backward, options.formats, &mut ws.hits);
+            if ws.hits.is_empty() && ws.line.invert(&line) {
+                decode::decode(&ws.line.forward, options.formats, &mut ws.hits);
+                forward = ws.hits.len();
+                decode::decode(&ws.line.backward, options.formats, &mut ws.hits);
+            }
         }
         for (k, hit) in ws.hits.iter().enumerate() {
             let runs = if k < forward {
@@ -335,6 +345,7 @@ fn finish(results: Results) -> Vec<Barcode> {
             gs1: e.gs1,
             corners: corners(e),
             lines: e.segments.len() as u32,
+            qr: None,
         });
     }
     out.sort_by_key(|b| core::cmp::Reverse(b.lines));

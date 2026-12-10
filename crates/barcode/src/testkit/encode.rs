@@ -27,6 +27,8 @@ pub fn encode(format: Format, text: &str, wide: f32) -> Option<Vec<f32>> {
         Format::Code39 => code39(b, wide),
         Format::Itf => itf(b, wide),
         Format::Codabar => codabar(b, wide),
+        // Two-dimensional: `testkit::qr`.
+        Format::QrCode => None,
     }
 }
 

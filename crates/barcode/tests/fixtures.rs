@@ -17,7 +17,11 @@ fn fixtures_read_exactly_what_they_hold() {
         let mut parts = line.split('\t');
         let file = parts.next().unwrap().to_string();
         let entry = expected.entry(file).or_default();
+        // QR lines carry the payload's bytes in hex fourth: the text
+        // column is what a browser shows (Shift JIS decoded), and the Rust
+        // side compares bytes.
         if let (Some(f), Some(t)) = (parts.next(), parts.next()) {
+            let t = parts.next().unwrap_or(t);
             entry.push((Format::from_name(f).unwrap(), t.to_string()));
         }
     }
@@ -34,8 +38,19 @@ fn fixtures_read_exactly_what_they_hold() {
                     ..Options::default()
                 },
             );
-            let mut got: Vec<(Format, String)> =
-                found.iter().map(|b| (b.format, b.text.clone())).collect();
+            let mut got: Vec<(Format, String)> = found
+                .iter()
+                .map(|b| {
+                    if b.qr.is_some() {
+                        (
+                            b.format,
+                            b.bytes.iter().map(|x| format!("{x:02x}")).collect(),
+                        )
+                    } else {
+                        (b.format, b.text.clone())
+                    }
+                })
+                .collect();
             got.sort();
             let mut want = want.clone();
             want.sort();

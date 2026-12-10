@@ -51,6 +51,7 @@ fn random_text(rng: &mut Rng, format: Format) -> String {
             let n = 6 + 2 * rng.below(5);
             digits(rng, n)
         }
+        Format::QrCode => unreachable!("the QR table is the qr_rates example"),
         Format::Codabar => {
             let a = b"0123456789-$:/.+";
             let n = 4 + rng.below(8);
@@ -277,6 +278,22 @@ const CONDITIONS: &[Condition] = &[
         },
     },
     Condition {
+        name: "inverted (light on dark)",
+        build: |rng, f, t| {
+            let m = rng.range(2.5, 4.0);
+            let p = Placement {
+                angle: rng.range(-0.3, 0.3),
+                dark: 230.0,
+                light: 30.0,
+                ..Placement::default()
+            };
+            let mut s = place(rng, f, t, m, p, false, false);
+            s.blur(0.3 * m);
+            s.noise(3.0, rng);
+            s
+        },
+    },
+    Condition {
         name: "photo-like (all of the above, milder)",
         build: |rng, f, t| {
             let m = rng.range(2.0, 3.5);
@@ -336,7 +353,7 @@ fn main() {
     };
     let formats: Vec<Format> = Format::ALL
         .into_iter()
-        .filter(|f| only_format.is_none_or(|o| o == *f))
+        .filter(|f| *f != Format::QrCode && only_format.is_none_or(|o| o == *f))
         .collect();
     let mut table = String::from("| condition |");
     for f in &formats {
