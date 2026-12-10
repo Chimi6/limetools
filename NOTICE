@@ -51,3 +51,15 @@ by bench/matte/make_fixture.py; tiny-ort.f32 is onnxruntime's output for it.
 bench/matte/make_images.py draws its own test pictures (no photographs).
 bench/matte compares against onnxruntime-web (MIT, Microsoft) at test time;
 it is not part of any release.
+
+crates/pdf and the pdf module build on Sublime (https://github.com/Chimi6/Sublime,
+GNU AGPL 3.0 or later, Copyright Chimi6), a dependency pinned by tag: its PDF
+object parser, stream filters, DEFLATE, font subsetter, PNG and JPEG readers
+and its copies of the PDF standard encodings and Adobe's Core 14 AFM widths
+are compiled into pdf.wasm.
+
+scripts/pdf-corpus.sh downloads test PDFs from pdf.js (Apache License 2.0,
+Copyright Mozilla and the pdf.js contributors) and qpdf (Apache License 2.0,
+Copyright Jay Berkenbilt and the qpdf contributors) at test time;
+bench/pdf compares with pdf-lib (MIT) installed at test time. None of them
+is part of this repository or of any release.

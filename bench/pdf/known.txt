@@ -1,0 +1,14 @@
+# Corpus files whose check.py difference is the input's, looked at by hand.
+# check.py reports them as "known" and does not fail on them.
+# <file name> <why>
+Pages-tree-refs.pdf      page tree loops; one real page, poppler counts the /Count of 2
+crypt_filters.pdf        poppler extracts nothing from the original; ours has the text
+direct-pages.pdf         page dictionaries inline in /Kids; poppler reads none of the original's text
+stream-line-enders.pdf   poppler misreads the original's stream ends; ours has the text
+poppler-937-0-fuzzed.pdf fuzzed; poppler gives up on the original, ours is repaired
+issue19484_1.pdf         RC4 file qpdf cannot open either; decrypts to nothing
+issue19484_2.pdf         as issue19484_1
+bad24.pdf                a stream ends in "enxstream"; poppler shows the leftover operators as text
+xref-compressed-in-compressed.pdf  an object stream inside an object stream (invalid); one page's text lost
+issue7665.pdf            the original's content stream is not valid Flate; copied as it is
+issue5896.pdf            qpdf warns on a key Sublime's parser read from a damaged object stream

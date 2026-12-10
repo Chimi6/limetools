@@ -1,0 +1,57 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>limetools pdf</title>
+<style>
+  body { font: 15px/1.5 system-ui, sans-serif; max-width: 44rem; margin: 2rem auto; padding: 0 1rem; }
+  fieldset { margin: 1rem 0; } label { display: block; margin: .25rem 0; }
+  #log { white-space: pre-wrap; background: #f4f4f4; padding: .5rem; }
+</style>
+<h1>limetools pdf</h1>
+<p>Everything happens in this page: the files never leave your machine.</p>
+<label>PDFs (merged in order): <input type="file" id="files" accept="application/pdf" multiple></label>
+<label>Password of the inputs, if any: <input id="password" type="password"></label>
+<fieldset>
+  <label><input type="checkbox" id="turn"> Turn every page 90°</label>
+  <label>Watermark: <input id="mark" placeholder="DRAFT"></label>
+  <label>Protect with password: <input id="protect" type="password"> (empty: no protection; protected inputs come out unlocked)</label>
+</fieldset>
+<button id="go">Make PDF</button>
+<div id="log"></div>
+<script type="module">
+  import { PdfModule } from "./pdf.js";
+  const log = (t) => { document.getElementById("log").textContent += t + "\n"; };
+  const pdf = await PdfModule.load(new URL("./pdf.wasm", import.meta.url));
+  log(`pdf ${pdf.version} loaded`);
+  document.getElementById("go").onclick = async () => {
+    const t = performance.now();
+    const out = pdf.create();
+    try {
+      for (const file of document.getElementById("files").files) {
+        const src = await pdf.openBlob(file, { password: document.getElementById("password").value });
+        out.copyPages(src, [...Array(src.pageCount).keys()]);
+        src.close();
+      }
+      const mark = document.getElementById("mark").value.trim();
+      const font = mark ? out.embedStandardFont("Helvetica-Bold") : null;
+      for (let i = 0; i < out.pageCount; i++) {
+        if (document.getElementById("turn").checked) out.setRotation(i, out.page(i).rotation + 90);
+        if (font) {
+          const { cropBox: c } = out.page(i);
+          const size = c.width / font.widthOfTextAtSize(mark, 1) * 0.6;
+          out.drawText(i, mark, { x: c.x + c.width * 0.2, y: c.y + c.height * 0.3, size, font, color: [0.8, 0.1, 0.2], opacity: 0.25, rotate: 35 });
+        }
+      }
+      const pw = document.getElementById("protect").value;
+      const blob = out.saveBlob(pw ? { encrypt: { userPassword: pw } } : {});
+      log(`${out.pageCount} pages, ${blob.size} bytes in ${(performance.now() - t).toFixed(0)} ms`);
+      const a = Object.assign(document.createElement("a"), { href: URL.createObjectURL(blob), download: "limetools.pdf" });
+      a.click();
+    } catch (e) {
+      log(`${e.code ?? "error"}: ${e.message}`);
+    } finally {
+      out.close();
+    }
+  };
+</script>

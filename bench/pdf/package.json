@@ -1,0 +1,9 @@
+{
+  "name": "limetools-pdf-bench",
+  "private": true,
+  "description": "Test-time comparison of the pdf module with pdf-lib (never shipped).",
+  "type": "module",
+  "devDependencies": {
+    "pdf-lib": "1.17.1"
+  }
+}

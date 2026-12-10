@@ -5,6 +5,22 @@ Update this file in the same commit as the change it describes.
 
 ## Now
 
+- 2026-12-10: **pdf 0.1.0** (`crates/pdf`, `wasm/pdf`), PDF editing to
+  replace pdf-lib in LimeKit. Built on Sublime 1.1.4 by git tag (its object
+  parser, filters, DEFLATE, font subsetter, PNG/JPEG readers, AFM tables);
+  a small temporary layer (`cos::xref`, `cos::write`, the reading half of
+  `crypt`, marked `TEMPORARY(sublime)`) until Sublime's `sublime::pdf`
+  facade lands after its 1.2.0.
+  - Measured: 1,624 of 1,679 pdf.js and qpdf test files round-trip with
+    pages, boxes and rotation intact (29 refused cleanly, 26 need unknown
+    passwords); outputs pass `qpdf --check` and extract the same text with
+    poppler, apart from inputs poppler reads worse than our repair
+    (`bench/pdf/known.txt`). Against pdf-lib 1.17.1: 300-page load+save
+    14 ms vs 900 ms (node), 29 ms vs 3,225 ms (Firefox); 778-page merge
+    42 ms vs 1,002 ms.
+  - Module 450 KB, 159 KB brotli (pdf-lib 166 KB), budget 470,000.
+  - Next: true redaction and recompression (0.2), the move onto Sublime's
+    facade.
 - 2026-12-10: **matte 0.1.0** (`crates/matte`, `wasm/matte`): our own
   neural-network runtime for LimeKit's Background Remover, running IS-Net
   from IMG.LY's fp16 weights (converted by `wasm/matte/convert.mjs` at

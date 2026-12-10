@@ -1,0 +1,22 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>pdf bench</title>
+<!-- Serve the repository root over HTTP, put the bench PDFs in bench/pdf/files/, open bench/pdf/bench.html and call window.__run(). -->
+<pre id="log"></pre>
+<script type="module">
+  import * as lib from "./node_modules/pdf-lib/dist/pdf-lib.esm.min.js";
+  import { PdfModule } from "../../wasm/pdf/pdf.js";
+  import { runSuite } from "./suite.mjs";
+  const log = (t) => { document.getElementById("log").textContent += t + "\n"; };
+  window.__run = async () => {
+    const t0 = performance.now();
+    const pdf = await PdfModule.load(new URL("../../target/wasm32-unknown-unknown/release/limetools_pdf_wasm.wasm", import.meta.url));
+    log(`module loaded in ${(performance.now() - t0).toFixed(1)} ms`);
+    const files = {};
+    for (const n of ["xbase14.pdf", "xgs.pdf", "xstory.pdf", "estock.pdf", "dphoto.pdf"]) {
+      files[n] = new Uint8Array(await (await fetch(`./files/${n}`)).arrayBuffer());
+    }
+    const rows = await runSuite({ files, lib, pdf, runs: 3, log });
+    return JSON.stringify(rows);
+  };
+</script>

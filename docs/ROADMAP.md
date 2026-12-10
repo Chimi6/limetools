@@ -8,6 +8,15 @@ matters to a browser tool: speed, size, robustness.
 
 ## Released
 
+- **pdf 0.1.0**: PDF editing for LimeKit's PDF tools and PDF Studio,
+  replacing pdf-lib: open (repair, object and cross-reference streams,
+  RC4/AES decryption), page operations, drawing (standard 14 and embedded
+  TrueType/OpenType subsets, JPEG/PNG, shapes, SVG paths, opacity and
+  blend modes), Info and XMP, save with object streams and AES-256
+  encryption. On Sublime's PDF object model (git dependency by tag); the
+  temporary object layer moves to Sublime's `sublime::pdf` facade when it
+  exists (after Sublime 1.2.0).
+
 - **barcode 0.1.0**: 1D decoding (EAN-13, EAN-8, UPC-A, UPC-E, Code 128,
   Code 39, ITF, Codabar) from RGBA pixels. For LimeKit's Barcode Scanner in
   browsers without `BarcodeDetector` (Firefox, Safari, desktop Chrome on
@@ -50,6 +59,15 @@ matters to a browser tool: speed, size, robustness.
    bearer bars; a deblurring pass for codes past σ ≈ 0.6 module of blur (the
    present limit, see the crate README); a SIMD build if the locator becomes
    the bottleneck.
+
+- **pdf 0.2**: true redaction in content streams (text-showing operators
+  and glyphs under a box removed, image pixels under it blanked), beside
+  LimeKit's rasterising flatten, marked experimental until a corpus shows
+  it robust; recompression (images downsampled, duplicate streams and
+  fonts merged); move onto Sublime's `sublime::pdf` facade and its
+  `features = ["pdf"]` build, deleting `cos::xref`, `cos::write` and the
+  reading half of `crypt`. Rendering stays with pdf.js until Sublime's
+  own PDF to PNG renderer exists (Sublime's, not limetools').
 
 ## Candidates
 
