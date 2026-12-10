@@ -33,14 +33,45 @@
 //!   the output. `gif_finish(handle) -> len`: the rest, and frees the handle.
 //!   `gif_free(handle)` drops one without finishing.
 //!
+//! PNG and APNG, by handle:
+//!
+//! - `png_new(w, h, colors, effort, flags, plays) -> handle`: with `colors >
+//!   0` the input holds that many palette entries as RGBA: the palette to
+//!   use exactly (flags bit 0 clear) or the preferred order (bit 0 set).
+//!   Bit 1: no frame-difference optimisation; bit 2: never a palette.
+//!   `plays`: 0 forever, n times.
+//! - `png_push(handle, delay_ms, indexed) -> frames`: the input holds an
+//!   RGBA frame, or with `indexed` one palette index a pixel (into the
+//!   palette given to `png_new`).
+//! - `gif_finish(handle)` ends a PNG too (one frame: a plain PNG).
+//!
+//! Decoding GIF, PNG and APNG, by handle:
+//!
+//! - `decode_open(len, max_pixels) -> handle`: the input holds the file.
+//!   -2: not a GIF or PNG, -3: bad header, -4: no image, -5: too large.
+//! - `decode_info(handle) -> len`: output: kind (1 GIF, 2 PNG), width,
+//!   height, frame count, repeat (as `gif_new` takes it), comment count,
+//!   as u32 little-endian; then each comment as a u32 length and bytes.
+//! - `decode_next(handle) -> index`: decodes the next frame onto the
+//!   canvas (`decode_canvas(handle) -> ptr`, width * height RGBA); output:
+//!   index, x, y, width, height, delay ms, dispose, blend, transparent
+//!   index (or -1), as u32. -2 after the last frame.
+//! - `decode_raw(handle) -> index` (GIF): output as `decode_next`, then the
+//!   palette size and palette (RGB), then the frame's own indices.
+//! - `decode_rewind(handle)`; `gif_free(handle)` frees any handle.
+//!
 //! `dither`: 0 none, 1 Floyd–Steinberg, 2 Atkinson, 3 Bayer, 4 blue noise.
 //! `strength` is 0 to 100. Every call returns -1 for a bad handle or size.
 //! There is no `unsafe` here: the host reads and writes memory through the
 //! pointers these return, and Rust only ever sees its own `Vec`s.
 
+// The file formats come through `imagefx::codec` only (TEMPORARY(sublime):
+// Sublime will own them; the exports below stay as they are).
+use imagefx::codec::{
+    DecodeError, Decoder, GifEncoder, GifOptions, PngEncoder, PngOptions, PngPalette,
+};
 use imagefx::{
-    AnimEncoder, AnimOptions, CLEAR, Dither, GifEncoder, GifOptions, Indexed, PaletteMode,
-    QuantizeOptions, RemapOptions,
+    AnimEncoder, AnimOptions, CLEAR, Dither, Indexed, PaletteMode, QuantizeOptions, RemapOptions,
 };
 use std::cell::RefCell;
 
@@ -58,9 +89,17 @@ struct Indexed256 {
     codes: Vec<u16>,
 }
 
+/// A PNG writer, with the palette indexed frames refer to.
+struct Png {
+    png: PngEncoder,
+    palette: Vec<[u8; 4]>,
+}
+
 enum Slot {
     Anim(Box<AnimEncoder>),
     Gif(Box<Indexed256>),
+    Png(Box<Png>),
+    Decode(Box<Decoder>),
 }
 
 struct State {
@@ -371,6 +410,13 @@ fn take_from(s: &mut State, handle: i32, finish: bool) -> i32 {
                 g.gif.take()
             }
         }
+        Some(Some(Slot::Png(p))) => {
+            if finish {
+                p.png.finish()
+            } else {
+                Vec::new()
+            }
+        }
         _ => return -1,
     };
     if finish {
@@ -398,5 +444,200 @@ pub extern "C" fn gif_free(handle: i32) -> i32 {
             0
         }
         _ => -1,
+    })
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn png_new(w: u32, h: u32, colors: u32, effort: u32, flags: u32, plays: u32) -> i32 {
+    STATE.with_borrow_mut(|s| {
+        let k = colors as usize;
+        if pixels(w, h).is_none() || k > 256 || s.input.len() < k * 4 {
+            return -1;
+        }
+        let palette: Vec<[u8; 4]> = s.input[..k * 4]
+            .chunks_exact(4)
+            .map(|c| [c[0], c[1], c[2], c[3]])
+            .collect();
+        let mode = match (k, flags & 1) {
+            (0, _) => PngPalette::Auto,
+            (_, 0) => PngPalette::Exact(palette.clone()),
+            _ => PngPalette::Prefer(palette.clone()),
+        };
+        let png = PngEncoder::new(PngOptions {
+            width: w,
+            height: h,
+            effort: effort.min(9) as u8,
+            palette: mode,
+            truecolor: flags & 4 != 0,
+            plays,
+            optimize: flags & 2 == 0,
+        });
+        add_slot(s, Slot::Png(Box::new(Png { png, palette })))
+    })
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn png_push(handle: i32, delay_ms: u32, indexed: u32) -> i32 {
+    STATE.with_borrow_mut(|s| {
+        let State { input, slots, .. } = s;
+        let Some(Some(Slot::Png(p))) = slots.get_mut(handle as usize) else {
+            return -1;
+        };
+        let n = p.png.width() * p.png.height();
+        if indexed != 0 {
+            if input.len() < n || p.palette.is_empty() {
+                return -1;
+            }
+            p.png.push_indexed(&input[..n], &p.palette, delay_ms);
+        } else {
+            if input.len() < n * 4 {
+                return -1;
+            }
+            p.png.push(&input[..n * 4], delay_ms);
+        }
+        p.png.frames() as i32
+    })
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn decode_open(len: usize, max_pixels: u32) -> i32 {
+    STATE.with_borrow_mut(|s| {
+        if s.input.len() < len {
+            return -1;
+        }
+        let limit = if max_pixels == 0 {
+            1 << 28
+        } else {
+            max_pixels as usize
+        };
+        match Decoder::open(&s.input[..len], limit) {
+            Ok(d) => add_slot(s, Slot::Decode(Box::new(d))),
+            Err(DecodeError::Unknown) => -2,
+            Err(DecodeError::BadHeader) => -3,
+            Err(DecodeError::NoFrames) => -4,
+            Err(DecodeError::TooLarge) => -5,
+        }
+    })
+}
+
+fn with_decoder(handle: i32, f: impl FnOnce(&mut Decoder, &mut Vec<u8>) -> i32) -> i32 {
+    STATE.with_borrow_mut(|s| {
+        let State { output, slots, .. } = s;
+        match slots.get_mut(handle as usize) {
+            Some(Some(Slot::Decode(d))) => f(d, output),
+            _ => -1,
+        }
+    })
+}
+
+fn put_u32s(out: &mut Vec<u8>, v: &[u32]) {
+    for x in v {
+        out.extend_from_slice(&x.to_le_bytes());
+    }
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn decode_info(handle: i32) -> i32 {
+    with_decoder(handle, |d, out| {
+        out.clear();
+        let d: &Decoder = d;
+        let comments: &[Vec<u8>] = match d {
+            Decoder::Gif(g) => &g.comments,
+            Decoder::Png(_) => &[],
+        };
+        let kind = match d {
+            Decoder::Gif(_) => 1,
+            Decoder::Png(_) => 2,
+        };
+        put_u32s(
+            out,
+            &[
+                kind,
+                d.width() as u32,
+                d.height() as u32,
+                d.frame_count() as u32,
+                d.repeat() as u32,
+                comments.len() as u32,
+            ],
+        );
+        for c in comments {
+            put_u32s(out, &[c.len() as u32]);
+            out.extend_from_slice(c);
+        }
+        out.len() as i32
+    })
+}
+
+fn put_meta(out: &mut Vec<u8>, d: &Decoder, k: usize) {
+    let m = d.meta(k).expect("a frame");
+    put_u32s(
+        out,
+        &[
+            k as u32,
+            m.x,
+            m.y,
+            m.width,
+            m.height,
+            m.delay_ms,
+            m.dispose as u32,
+            m.blend as u32,
+            m.transparent.map_or(u32::MAX, |t| t as u32),
+        ],
+    );
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn decode_next(handle: i32) -> i32 {
+    with_decoder(handle, |d, out| {
+        out.clear();
+        match d.next_frame() {
+            Some(k) => {
+                put_meta(out, d, k);
+                k as i32
+            }
+            None => -2,
+        }
+    })
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn decode_canvas(handle: i32) -> *const u8 {
+    STATE.with_borrow(|s| match s.slots.get(handle as usize) {
+        Some(Some(Slot::Decode(d))) => d.canvas().as_ptr(),
+        _ => core::ptr::null(),
+    })
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn decode_raw(handle: i32) -> i32 {
+    STATE.with_borrow_mut(|s| {
+        let State { output, slots, .. } = s;
+        let Some(Some(Slot::Decode(d))) = slots.get_mut(handle as usize) else {
+            return -1;
+        };
+        let Decoder::Gif(g) = d.as_mut() else {
+            return -3;
+        };
+        let Some((k, indices, palette)) = g.next_raw() else {
+            return -2;
+        };
+        let (indices, palette) = (indices.to_vec(), palette.to_vec());
+        let d: &Decoder = d;
+        output.clear();
+        put_meta(output, d, k);
+        put_u32s(output, &[palette.len() as u32]);
+        for c in &palette {
+            output.extend_from_slice(c);
+        }
+        output.extend_from_slice(&indices);
+        k as i32
+    })
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn decode_rewind(handle: i32) -> i32 {
+    with_decoder(handle, |d, _| {
+        d.rewind();
+        0
     })
 }

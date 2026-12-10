@@ -1,12 +1,20 @@
 # imagefx in the browser
 
-`imagefx.wasm` makes animated GIFs and palette images inside the visitor's
-browser: a perceptual (Oklab) palette quantiser, five dithering methods,
-and a streaming GIF encoder that writes only what changes from frame to
-frame. Pictures never leave the machine. The module has no dependencies
-and no JavaScript beyond `imagefx.js`, the one small file that moves
-pixels in and bytes out. It is 78 KB (30 KB gzipped) and turns a 5-second,
-15 fps, 480x270 clip into a GIF in about 0.6 s.
+`imagefx.wasm` makes and reads animated GIFs, APNGs and PNGs inside the
+visitor's browser: a perceptual (Oklab) palette quantiser, five dithering
+methods, a streaming GIF encoder that writes only what changes from frame
+to frame, a lossless PNG and APNG encoder, and GIF, PNG and APNG decoders
+that composite frames as browsers do. Pictures never leave the machine.
+The module has no dependencies and no JavaScript beyond `imagefx.js`, the
+one small file that moves pixels in and bytes out. It is 160 KB (63 KB
+gzipped), turns a 5-second, 15 fps, 480x270 clip into a GIF in about
+0.5 s, and writes pixel-art APNGs 2.5 times faster and smaller than
+UPNG.js.
+
+The GIF, PNG and APNG codecs are TEMPORARY(sublime): Sublime, the
+owner's converter, will own the file formats, and this module will use
+its codecs behind the same JavaScript API (`crates/imagefx/README.md`,
+"Who owns what").
 
 ## Use it on a page
 
@@ -95,6 +103,32 @@ video or images in, a GIF out). It must be served over HTTP(S).
   out-of-range option. A crash inside the module (out of memory) reloads
   it; that call throws, and open writers stop working.
 
+- **`fx.encodePng(imageData, options?)`** or `fx.encodePng(pixels, width,
+  height, options?)`: a lossless PNG (every pixel decodes to the exact
+  RGBA given). Options: `effort` (0 stored, 1 to 9, 6 by default; 9 is
+  10 to 30% smaller and ten times slower), `palette` (RGBA bytes or `[r,
+  g, b, a]` arrays: colours to put first, in this order, when the image
+  fits a palette), `paletteMode: "exact"` (write exactly that palette),
+  `truecolor` (never a palette).
+- **`fx.createApng(width, height, options?)`** returns a writer: options
+  of `encodePng`, `repeat` (0 loop forever, -1 play once, n repeat n more
+  times, as for GIF), `optimize` (false writes every frame whole),
+  `indexed: true` (frames are palette indices into `palette`).
+  `addFrame(frame, { delay })` (ms), `finish()` returns the file (one
+  frame: a plain PNG), `free()`. Frames are held until `finish`.
+- **`fx.decode(bytes, options?)`**: a GIF, PNG or APNG to `{ format,
+  width, height, repeat, comments, frames }`; each frame `{ rgba, delay,
+  x, y, width, height, dispose, blend, transparentIndex }`, where `rgba`
+  is the whole picture as a browser shows it while that frame is up and
+  `delay` is in ms as written (0 stays 0; browsers play GIF delays under
+  20 ms as 100). Options: `maxPixels` (2^28), `maxFrames`, `raw: true`
+  (GIF: the file's own frames, `indices` of the frame's rectangle and its
+  `palette` as RGB bytes, for importing with the file's palette).
+  Throws a `RangeError` for something that is not a GIF or PNG.
+- **`fx.openImage(bytes, options?)`**: the same, frame by frame
+  (`next()`, `nextRaw()`, `rewind()`, `free()`, and `format`, `width`,
+  `height`, `frameCount`, `repeat`, `comments`), for big files.
+
 ### Pixel art (Pixel Studio)
 
 ```js
@@ -105,12 +139,21 @@ const bytes = gif.finish();
 
 Colours are written exactly, frames that do not change merge into the
 previous delay, and pixels that turn transparent are cleared with the
-right disposal.
+right disposal. APNG and PNG keep translucent pixels too:
+
+```js
+const apng = fx.createApng(w, h, { effort: 9, palette: projectPaletteRgba });
+for (const f of frames) apng.addFrame(f.rgba, { delay: f.ms });
+const png = apng.finish();
+const back = fx.decode(png);            // back.frames[i].rgba === frames[i].rgba, byte for byte
+```
 
 ## Size and speed
 
-`imagefx.wasm` 0.1.0: 78,378 bytes, 30,466 gzipped; `size-budget` holds it
-to 90,000 in CI. `opt-level = "s"` like the workspace: `3` was 2 percent
+`imagefx.wasm` 0.2.0: 160,374 bytes, 62,703 gzipped; `size-budget` holds
+it to 175,000 in CI (0.1.0 was 78,378: DEFLATE both ways, the PNG and APNG
+writer and the three readers are the difference). It replaces, for Pixel
+Studio, UPNG.js with pako, gifenc and gifuct-js. `opt-level = "s"` like the workspace: `3` was 2 percent
 faster at 2 KB more, and a `+simd128` build no faster at all, since the
 time goes to table reads and the serial error diffusion
 (`crates/imagefx/README.md` has the numbers). The standard library's
@@ -128,7 +171,11 @@ The smoke test writes GIFs with every dither in both palette modes,
 decodes them back (`gifdecode.mjs`, a small test-only decoder that
 composites frames as browsers do) and checks frame counts, delays, sizes
 and pixels, the indexed path with transparency and disposal, single-image
-quantise and remap, errors, and the time of a 75-frame 480x270 clip.
+quantise and remap; writes APNGs at three efforts, PNGs (palette order,
+indexed, true colour) and decodes them with the module's own decoder,
+byte for byte; decodes a GIF composited and raw and checks it against
+`gifdecode.mjs`, and truncations; errors, and the time of a 75-frame
+480x270 clip.
 
 ## How it works
 
@@ -136,5 +183,9 @@ quantise and remap, errors, and the time of a 75-frame 480x270 clip.
 input buffer (`input(len)`) the host writes pixels into, an output buffer
 (`output_ptr`, `output_len`), `quantize`, `remap`, and handle-based GIF
 writers (`anim_new`, `anim_observe`, `anim_push` for RGBA; `gif_new`,
-`gif_push` for indexed frames; `gif_take`, `gif_finish`, `gif_free`).
+`gif_push` for indexed frames; `gif_take`, `gif_finish`, `gif_free`),
+PNG writers (`png_new`, `png_push`, then `gif_finish`), and decoders
+(`decode_open`, `decode_info`, `decode_next` with `decode_canvas`,
+`decode_raw`, `decode_rewind`). The file formats come in through
+`imagefx::codec` only, the seam where Sublime's codecs will replace ours.
 There is no `unsafe` in it. The method is in `crates/imagefx/README.md`.

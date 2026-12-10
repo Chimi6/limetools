@@ -1,5 +1,7 @@
 //! A streaming animated-GIF (GIF89a) encoder over palette-indexed frames.
 //!
+//! TEMPORARY(sublime): a codec; Sublime will own it (see `codec`).
+//!
 //! Frames arrive one at a time as a full-size array of codes: a palette
 //! index, `KEEP` (show what is already there) or `CLEAR` (transparent).
 //! The encoder keeps the picture the viewer sees, and for every frame:
@@ -121,6 +123,8 @@ pub struct GifEncoder {
     frames_written: usize,
     lzw: LzwEncoder,
     scratch: [Vec<u8>; 2],
+    /// A written frame's codes, reused for the next.
+    spare: Vec<u16>,
 }
 
 /// `0` for transparent, else `0xff00_0000 | rgb`.
@@ -161,6 +165,7 @@ impl GifEncoder {
             frames_written: 0,
             lzw: LzwEncoder::new(),
             scratch: [Vec::new(), Vec::new()],
+            spare: Vec::new(),
             options,
         }
     }
@@ -187,12 +192,19 @@ impl GifEncoder {
         self.base.copy_from_slice(&self.canvas);
         self.must_emit = false;
         let mut cleared = Rect::empty();
+        let w = self.w;
         for y in 0..self.h {
-            for x in 0..self.w {
-                let i = y * self.w + x;
-                if self.canvas[i] != 0 && transparent(i) {
-                    cleared.add(x, y);
+            let row = &self.canvas[y * w..y * w + w];
+            let (mut first, mut last) = (usize::MAX, 0);
+            for (x, &c) in row.iter().enumerate() {
+                if c != 0 && transparent(y * w + x) {
+                    first = first.min(x);
+                    last = x;
                 }
+            }
+            if first != usize::MAX {
+                cleared.add(first, y);
+                cleared.add(last, y);
             }
         }
         if let (false, Some(p)) = (cleared.is_empty(), &mut self.pending) {
@@ -225,31 +237,50 @@ impl GifEncoder {
             Some(p) => p,
             None => self.options.global_palette.as_deref().unwrap_or(&[]),
         };
-        let mut frame = Vec::with_capacity(n);
+        let mut frame = core::mem::take(&mut self.spare);
+        frame.clear();
+        frame.resize(n, KEEP);
         let mut rect = Rect::empty();
         let mut next = core::mem::take(&mut self.next);
         next.clear();
         next.resize(n, 0);
+        // Packed colours, one table read a pixel.
+        let mut packed = [0xff00_0000u32; 256];
+        for (k, &rgb) in colors.iter().take(256).enumerate() {
+            packed[k] = pack(rgb);
+        }
+        let optimize = self.options.optimize;
+        let w = self.w;
         for y in 0..self.h {
-            for x in 0..self.w {
-                let i = y * self.w + x;
-                let base = self.base[i];
-                let c = codes[i];
+            let (base, codes, next, frame) = (
+                &self.base[y * w..y * w + w],
+                &codes[y * w..y * w + w],
+                &mut next[y * w..y * w + w],
+                &mut frame[y * w..y * w + w],
+            );
+            let (mut first, mut last) = (usize::MAX, 0);
+            for x in 0..w {
+                let b = base[x];
+                let c = codes[x];
                 let color = match c {
-                    KEEP => base,
+                    KEEP => b,
                     CLEAR => 0,
-                    j => colors.get(j as usize).map_or(0xff00_0000, |&rgb| pack(rgb)),
+                    j => packed[(j & 255) as usize],
                 };
-                next[i] = color;
-                if color == base && (self.options.optimize || c == KEEP) {
-                    frame.push(KEEP);
-                    if !self.options.optimize {
-                        rect.add(x, y);
-                    }
-                } else {
-                    rect.add(x, y);
-                    frame.push(if color == 0 { CLEAR } else { c });
+                next[x] = color;
+                if color != b || (!optimize && c != KEEP) {
+                    first = first.min(x);
+                    last = x;
+                    frame[x] = if color == 0 { CLEAR } else { c };
                 }
+            }
+            if !optimize {
+                first = 0;
+                last = w - 1;
+            }
+            if first != usize::MAX {
+                rect.add(first, y);
+                rect.add(last, y);
             }
         }
         let end = self.time_ms + delay_ms as u64;
@@ -266,6 +297,7 @@ impl GifEncoder {
             // Nothing changed: the previous frame stays up longer.
             p.end_ms = end;
             self.next = next;
+            self.spare = frame;
             return;
         }
         if rect.is_empty() {
@@ -281,6 +313,7 @@ impl GifEncoder {
         if let Some(p) = self.pending.take() {
             // `self.canvas` still shows the pending frame here.
             self.write_frame(&p);
+            self.spare = p.codes;
         }
         self.next = core::mem::replace(&mut self.canvas, next);
         self.pending = Some(Pending {
@@ -345,18 +378,43 @@ impl GifEncoder {
         let mut b = core::mem::take(&mut self.scratch[1]);
         a.clear();
         b.clear();
-        let index = ColorIndex::new(colors);
+        // Variant B only pays when few pixels are unchanged: with a quarter
+        // or more of the rectangle unchanged, transparent runs always won
+        // on the benchmark clips, so B is not tried (half the LZW time).
+        let keeps: usize = (r.y0..r.y1)
+            .map(|y| {
+                p.codes[y * self.w + r.x0..y * self.w + r.x1]
+                    .iter()
+                    .filter(|&&c| c == KEEP)
+                    .count()
+            })
+            .sum();
+        let want_b = transparent.is_none() || keeps * 4 < rw * rh;
+        let index = want_b.then(|| ColorIndex::new(colors));
         let (mut max_a, mut max_b) = (0u8, 0u8);
-        for y in r.y0..r.y1 {
+        if !want_b {
+            // Unchanged and cleared pixels are the transparent index.
+            for y in r.y0..r.y1 {
+                for &c in &p.codes[y * self.w + r.x0..y * self.w + r.x1] {
+                    let v = if c == KEEP || c == CLEAR { t } else { c as u8 };
+                    max_a = max_a.max(v);
+                    a.push(v);
+                }
+            }
+        }
+        for y in (r.y0..r.y1).filter(|_| want_b) {
             for x in r.x0..r.x1 {
                 let i = y * self.w + x;
                 let (va, vb) = match p.codes[i] {
                     KEEP => {
                         let shown = self.canvas[i];
-                        let own = if shown == 0 {
+                        let own = if shown == 0 || !want_b {
                             None
                         } else {
-                            index.get(shown & 0xff_ffff).map(|j| j as u8)
+                            index
+                                .as_ref()
+                                .and_then(|ix| ix.get(shown & 0xff_ffff))
+                                .map(|j| j as u8)
                         };
                         match (transparent, own) {
                             (Some(t), own) => (t, own.unwrap_or(t)),
@@ -378,7 +436,7 @@ impl GifEncoder {
         }
         let mut data = Vec::new();
         self.lzw.encode(&a, code_size(max_a), &mut data);
-        if a != b {
+        if want_b && a != b {
             let mut data_b = Vec::new();
             self.lzw.encode(&b, code_size(max_b), &mut data_b);
             if data_b.len() < data.len() {

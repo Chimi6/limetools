@@ -1,7 +1,9 @@
 // Proves the module in the browser's execution model under node: loads it,
 // writes GIFs from RGBA and indexed frames, decodes them back (gifdecode.mjs)
 // and checks frames, delays, sizes and pixels; quantises and remaps single
-// images; checks errors and the speed of a 480x270 video frame.
+// images; writes PNGs and APNGs and decodes them (and the GIFs) with the
+// module's own decoder, pixel for pixel; checks errors and the speed of a
+// 480x270 video frame.
 // Run from the repository root after building for wasm32.
 import { readFileSync } from "node:fs";
 import { DITHER, ImageFx } from "./imagefx.js";
@@ -116,6 +118,70 @@ for (const dither of DITHER) {
   check(r.exact && r.indices.every((v, i) => v === q.indices[i]), "remap: exact round trip");
   const few = fx.quantize(new Uint8Array(16).fill(200), 2, 2);
   check(few.exact && few.palette.length === 4, "quantize: one colour is exact");
+}
+
+// PNG and APNG: lossless, decoded back with the module's own decoder.
+{
+  const [w, h, n] = [24, 16, 6];
+  const pal = [[0, 0, 0, 0], [24, 20, 37, 255], [229, 59, 68, 255], [254, 174, 52, 255], [0, 0, 0, 96]];
+  const frames = Array.from({ length: n }, (_, t) => {
+    const px = new Uint8Array(w * h * 4);
+    for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
+      let c = y > 12 ? pal[1 + ((x + t) % 3)] : pal[0];
+      if (x >= t * 3 && x < t * 3 + 4 && y > 4 && y < 9) c = pal[2];
+      if (y === 10 && x === t) c = pal[4];
+      px.set(c, (y * w + x) * 4);
+    }
+    return px;
+  });
+  for (const effort of [0, 6, 9]) {
+    const apng = fx.createApng(w, h, { effort, repeat: 1 });
+    frames.forEach((f) => apng.addFrame(f, { delay: 90 }));
+    const bytes = apng.finish();
+    const d = fx.decode(bytes);
+    check(d.format === "png" && d.width === w && d.height === h && d.repeat === 1, `apng ${effort}: header ${d.format} ${d.width}x${d.height} repeat ${d.repeat}`);
+    check(d.frames.length === n && d.frames.every((f) => f.delay === 90), `apng ${effort}: ${d.frames.length} frames`);
+    check(d.frames.every((f, i) => f.rgba.every((v, k) => v === frames[i][k])), `apng ${effort}: pixels exact`);
+  }
+  const png = fx.encodePng(frames[2], w, h, { effort: 9, palette: pal });
+  const back = fx.decode(png);
+  check(back.frames.length === 1 && back.frames[0].rgba.every((v, k) => v === frames[2][k]), "png: pixels exact");
+  check(png[25] === 3, `png: palette colour type (${png[25]})`);
+  // Indexed frames with an exact palette.
+  const idx = new Uint8Array(w * h).map((_, i) => i % 3);
+  const ip = fx.createApng(w, h, { indexed: true, palette: pal });
+  ip.addFrame(idx, { delay: 50 });
+  const one = fx.decode(ip.finish());
+  check(one.frames[0].rgba.every((v, k) => v === pal[idx[k >> 2]][k & 3]), "indexed png: pixels exact");
+  // A true-colour photo-like frame.
+  const photo = frame(64, 40, 1);
+  const tc = fx.decode(fx.encodePng(photo, 64, 40));
+  check(tc.frames[0].rgba.every((v, k) => v === photo[k]), "true-colour png: pixels exact");
+}
+
+// GIF decoding: composited frames match the test decoder; raw frames too.
+{
+  const [w, h] = [12, 8];
+  const palette = [[0, 0, 0], [255, 0, 0], [0, 255, 0], [9, 9, 9]];
+  const gif = fx.createIndexedGif(w, h, { palette, transparentIndex: 3, repeat: 4 });
+  const f0 = new Uint8Array(w * h).map((_, i) => (i < 30 ? 1 : 3));
+  const f1 = new Uint8Array(w * h).map((_, i) => (i % 5 === 0 ? 2 : 3));
+  gif.addFrame(f0, { delay: 70 });
+  gif.addFrame(f1, { delay: 130 });
+  const bytes = gif.finish();
+  const ours = fx.decode(bytes);
+  const ref = decodeGif(bytes);
+  check(ours.format === "gif" && ours.repeat === 4 && ours.frames.length === ref.frames.length, `gif decode: ${ours.frames.length} frames, repeat ${ours.repeat}`);
+  check(ours.frames.every((f, i) => f.rgba.every((v, k) => v === ref.frames[i].rgba[k]) && f.delay === ref.frames[i].delay * 10), "gif decode: same pixels and delays as the test decoder");
+  const raw = fx.decode(bytes, { raw: true });
+  check(raw.frames[0].indices.length === raw.frames[0].width * raw.frames[0].height && raw.frames[0].palette.length >= 9, "gif raw: indices and palette");
+  let threw = false;
+  try { fx.decode(new Uint8Array([1, 2, 3])); } catch { threw = true; }
+  check(threw, "decode: garbage throws");
+  // Truncated files never crash the module.
+  for (let cut = 6; cut < bytes.length; cut += 7) {
+    try { fx.decode(bytes.subarray(0, cut)); } catch (e) { check(e instanceof RangeError, `truncated gif ${cut}: ${e.message}`); }
+  }
 }
 
 // Errors.

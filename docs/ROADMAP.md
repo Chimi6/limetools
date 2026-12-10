@@ -41,6 +41,9 @@ matters to a browser tool: speed, size, robustness.
   with frame-difference optimisation and temporal stability. For LimeKit's
   Video to GIF and GIF Maker (off FFmpeg); palette-exact GIFs for Pixel
   Studio later.
+- **imagefx 0.2.0**: lossless PNG and APNG writing, GIF, PNG and APNG
+  reading, our own DEFLATE; Pixel Studio's import and export off UPNG.js,
+  gifenc and gifuct-js. Codecs TEMPORARY(sublime).
 - **barcode 0.2.0**: QR decoding in the same module and call (versions 1
   to 40, all levels and modes, mirrored and inverted), and inverted 1D
   codes. Joined `barcode` rather than its own module: measured smaller
@@ -91,10 +94,12 @@ matters to a browser tool: speed, size, robustness.
 
 ## Candidates
 
-- **imagefx 0.2**: resampling (Lanczos3, Magic Kernel Sharp) so frames
+- **imagefx 0.3**: resampling (Lanczos3, Magic Kernel Sharp) so frames
   can come in at any size; an RGBA quantiser for PNG-8 with alpha
-  (Image Compressor, Image to Pixel Art); lossy LZW; APNG output for Pixel
-  Studio.
+  (Image Compressor, Image to Pixel Art); lossy LZW. Then the move onto
+  Sublime's GIF and APNG codecs (its `images` feature) when they exist:
+  the TEMPORARY(sublime) codecs behind `imagefx::codec` go, the editor
+  side and the JavaScript API stay.
 
 - **pixel**: pixel-art upscalers for LimeKit's Pixel Studio: xBRZ (2x-6x),
   hqx (hq2x/3x/4x), scale2x/scale3x (EPX), each exact to its reference on a
