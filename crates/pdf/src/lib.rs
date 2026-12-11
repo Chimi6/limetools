@@ -5,7 +5,10 @@
 //! OpenType subsets, JPEG and PNG images, shapes and SVG paths with
 //! opacity and blend modes), metadata (Info and XMP), and saving as a
 //! compact full rewrite with object streams, optionally encrypted with
-//! AES-256.
+//! AES-256. From 0.2: page text with each glyph's position
+//! (`Document::page_text`), true redaction (`Document::redact_page`),
+//! metadata scrubbing (`Document::scrub_text`) and compression that keeps
+//! pages as pages (`Document::compress`).
 //!
 //! The object layer is Sublime's (`sublime::io::pdf`), pinned by tag: see
 //! `cos` for what is shared and what is here until Sublime exposes it.
@@ -21,22 +24,35 @@
 //! assert_eq!(again.page_count(), 1);
 //! ```
 
+pub mod compress;
+pub mod content;
 pub mod cos;
 pub mod crypt;
 mod doc;
 mod draw;
 mod font;
+mod fonts;
+pub mod geom;
 mod image;
+mod interp;
+mod jpeg;
+mod raster;
+mod redact;
 mod save;
+mod scrub;
 mod svg;
+mod text;
 
+pub use compress::{CompressOptions, CompressReport};
 pub use crypt::{Permissions, Security};
 pub use doc::{Data, Document, PageInfo, Stream, decode_text, encode_text, normalize_rotation};
 pub use draw::{Blend, Color, Paint};
 pub use font::{FontId, StandardFont};
 pub use image::ImageId;
+pub use redact::{GLYPH_INSET, ImageMode, PathMode, RedactOptions, RedactReport};
 pub use save::{Encryption, SaveOptions};
 pub use svg::{Segment, parse as parse_svg_path};
+pub use text::{PageText, TextGlyph};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Error {

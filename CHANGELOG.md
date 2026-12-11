@@ -7,6 +7,56 @@ cut from. Every change a user can see adds a line under Unreleased.
 
 ## [Unreleased]
 
+## [pdf 0.2.0] - 2026-12-10
+
+True redaction and compression that keeps pages as pages, on a new
+content-stream interpreter, for LimeKit's Redact PDF, Compress PDF and
+PDF Studio (which rasterised every affected page). The module is 762 KB,
+311 KB gzipped, 253 KB with brotli (0.1.0: 450, 190, 159).
+
+### Added
+
+- A content-stream interpreter (graphics and text state, paths, clips,
+  XObjects, inline images, marked content) and a font model (simple and
+  composite fonts, encodings and `/Differences` through the Adobe Glyph
+  List, ToUnicode, the Unicode, Shift_JIS and EUC CMaps and embedded
+  CMaps, `/W` and `/W2`, Type3 matrices, core-font metrics).
+- `pageText(i)`: every glyph with its text and its quad in page space,
+  through form XObjects, and the page's text with spaces and line breaks;
+  `findText(i, term)` (case and white space ignored, one box per line).
+- `redactPage(i, boxes, options)`: glyphs under the boxes leave their
+  text operators (a `TJ` adjustment of their exact advance keeps the rest
+  of the line in place and selectable), image pixels under them are
+  blanked (JPEGs in the DCT domain, every other block kept bit for bit,
+  CMYK included; other images losslessly), paths inside them removed (or
+  every path they touch), forms under them redacted in a copy,
+  annotations and form fields under them removed with the page's
+  thumbnail; the page is clipped outside the boxes and the boxes painted.
+  Pages it cannot vouch for (JBIG2, CCITT or JPEG 2000 images under a
+  box, unknown font metrics near one) are left unchanged and reported for
+  flattening.
+- `scrubText(terms)`: the terms out of the document information, XMP,
+  bookmarks, form values, annotation contents and alternate texts.
+- `compress(options | "lossless" | "light" | "balanced" | "strong")`:
+  images resampled where the pages show them above the target DPI
+  (Mitchell-Netravali), photographic ones stored as JPEG, flat ones as
+  Flate with PNG predictors, JPEGs re-coded losslessly with optimal
+  Huffman tables, streams deflated with the slowest search, duplicates
+  merged, unused resources, thumbnails and piece info dropped. The
+  tracemonkey paper: 992 KB to 786 KB lossless (qpdf 848 KB); a 14-page
+  200 dpi scan: 10.6 MB to 3.2 MB at "balanced" against 3.8 MB from the
+  rasterising compressor at the same settings.
+- `viewTransform(i, extraRotation)`, `COMPRESS_PRESETS`, `findInText`,
+  `lineBoxes`, `glyphBounds` in `pdf.js`.
+- `bench/pdf/redact.mjs` (redaction checked with pdftotext, a qpdf --qdf
+  raw grep and the module's extractor) and `bench/pdf/compress.mjs`
+  (against the rasteriser, Ghostscript and qpdf); `tests/redaction.rs`
+  fixtures and `tests/content_corpus.rs` over the corpus.
+
+### Changed
+
+- Size budget 790,000 bytes (was 470,000).
+
 ## [barcode 0.3.0] - 2026-12-10
 
 The barcode module writes codes too: QR codes and the eight 1D formats it

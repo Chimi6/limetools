@@ -5,6 +5,28 @@ Update this file in the same commit as the change it describes.
 
 ## Now
 
+- 2026-12-10: **pdf 0.2.0**: true redaction and compression without
+  rasterising, on a content-stream interpreter (`interp`, `content`,
+  `fonts`), with text extraction by position (`text`), redaction
+  (`redact`), scrubbing (`scrub`), compression (`compress`), image
+  samples (`raster`) and a coefficient-level JPEG transcoder (`jpeg`).
+  - Measured: 9 hand-written redaction fixtures and the corpus (1,616
+    files: text on 4,870 pages, a box redacted on 1,959, no glyph left
+    under a box, everything reopens; 187 pages left for flattening, 116
+    of them JBIG2 or CCITT scans). tracemonkey: 465 matches of three terms
+    on 14 pages redacted in 157 ms (node), none left in pdftotext, a qpdf
+    --qdf raw grep or our extractor, 7,827 of 7,828 other words still
+    text. Compression: tracemonkey 992 to 786 KB lossless (qpdf 848, gs
+    /ebook 686); a 200 dpi scan 10.6 MB to 5.9 / 3.2 / 1.7 MB at light /
+    balanced / strong against 6.7 / 3.8 / 2.2 MB rasterised at the same
+    settings; lossless JPEG re-coding takes 5% off scans that qpdf and
+    Ghostscript leave as they are.
+  - Module 761,612 bytes, 310,931 gzipped, 253 KB brotli (0.1.0: 450 KB),
+    budget 790,000.
+  - Next: CCITT and JBIG2 decoders (scans under a box are flattened
+    today), Type1 to CFF and font subsetting in compression, then the move
+    onto Sublime's `sublime::pdf` facade.
+
 - 2026-12-10: **barcode 0.3.0: the encoder** (`crates/barcode/src/encode`,
   `wasm/barcode/src/encode.rs`, `wasm/barcode/barcode-encode.js`). QR
   codes and the eight 1D formats written from scratch for LimeKit's QR

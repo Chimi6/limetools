@@ -483,6 +483,124 @@ export class PdfDocument {
     this.run((e, h) => e.set_xmp(h, len));
   }
 
+  // ---- content: text, redaction, compression ----------------------------------------
+
+  /**
+   * Page `index`'s text with each glyph's position: `{ text, count, quads,
+   * starts, lengths, invisible }`. Glyph `k` is `text.slice(starts[k],
+   * starts[k] + lengths[k])` (it may be empty: a glyph with no known
+   * text); its box is the quad `quads[8k .. 8k+8]` (baseline start,
+   * baseline end, top end, top start; x then y; PDF points in default user
+   * space, y up). `text` also has the spaces and line breaks the gaps
+   * between glyphs call for, which belong to no glyph.
+   */
+  pageText(index) {
+    const len = this.run((e, h) => e.page_text(h, index));
+    const out = this.pdf.output(len);
+    const view = new DataView(out.buffer, out.byteOffset, out.byteLength);
+    const count = view.getUint32(0, true);
+    const textLen = view.getUint32(4, true);
+    const quads = new Float32Array(count * 8);
+    const starts = new Uint32Array(count);
+    const lengths = new Uint32Array(count);
+    const invisible = new Uint8Array(count);
+    let at = 8;
+    for (let k = 0; k < count; k++) {
+      for (let j = 0; j < 8; j++) quads[k * 8 + j] = view.getFloat32(at + j * 4, true);
+      starts[k] = view.getUint32(at + 32, true);
+      lengths[k] = view.getUint32(at + 36, true);
+      invisible[k] = view.getUint32(at + 40, true) & 1;
+      at += 44;
+    }
+    const text = decoder.decode(out.subarray(at, at + textLen));
+    return { text, count, quads, starts, lengths, invisible };
+  }
+
+  /**
+   * Every occurrence of `term` on page `index`, case and white space
+   * ignored (a name broken across lines is found): `[{ glyphs: [k...],
+   * boxes: [{ x, y, width, height }] }]`, the boxes in default user space
+   * (one per line the match is on, one per glyph for turned text), grown
+   * by `pad` points (default 0.5). Pass a `pageText` result as `text` to
+   * search one page for several terms.
+   */
+  findText(index, term, { pad = 0.5, text = null } = {}) {
+    return findInText(text ?? this.pageText(index), term, pad);
+  }
+
+  /**
+   * True redaction of page `index` under `boxes` (`[{ x, y, width, height }]`,
+   * PDF points in default user space): text, image pixels, paths,
+   * annotations and form XObject content under them are removed from the
+   * file, the rest of the page stays as it was (text outside the boxes
+   * stays text), and the boxes are painted. Options: `fill` ([r, g, b],
+   * default black; null paints nothing), `paths` ("covered", the default:
+   * remove paths inside a box and clip the rest; "touched": remove every
+   * path a box meets), `images` ("pixels", the default: black out the
+   * pixels under a box; "remove": remove whole images), `annotations`
+   * (default true: remove those a box meets). Returns `{ glyphs, images,
+   * paths, annotations, forms, flatten }`: `flatten` is null, or why the
+   * page could not be redacted safely (an image the module cannot decode
+   * under a box, a font whose metrics it does not know near one...), in
+   * which case the page was not changed and should be flattened to an
+   * image instead.
+   */
+  redactPage(index, boxes, options = {}) {
+    const rects = new Float64Array(boxes.length * 4);
+    boxes.forEach((b, k) => rects.set([b.x, b.y, b.x + b.width, b.y + b.height], k * 4));
+    this.pdf.input(new Uint8Array(rects.buffer));
+    const fill = options.fill === null ? null : rgb(options.fill, [0, 0, 0]);
+    const flags = (fill ? 0 : 1) | (options.paths === "touched" ? 2 : 0) | (options.images === "remove" ? 4 : 0) | (options.annotations === false ? 8 : 0);
+    const [r, g, b] = fill ?? [0, 0, 0];
+    const len = this.run((e, h) => e.redact_page(h, index, boxes.length, flags, r, g, b));
+    return JSON.parse(decoder.decode(this.pdf.output(len)));
+  }
+
+  /**
+   * Replaces every occurrence of the terms (case ignored) in the file's
+   * text strings and XMP metadata: the document information, bookmarks,
+   * form field values, annotation contents, alternate texts. Page content
+   * is `redactPage`'s. Returns how many strings changed.
+   */
+  scrubText(terms, replacement = "") {
+    const list = encoder.encode(terms.map((t) => String(t).replace(/[\r\n]+/g, " ")).join("\n"));
+    const rep = encoder.encode(replacement);
+    this.pdf.input(list, rep);
+    return this.run((e, h) => e.scrub_text(h, list.length, rep.length));
+  }
+
+  /**
+   * Makes the document smaller in place without rasterising it (save it
+   * afterwards): images resampled to `maxDpi` where the pages show them
+   * above `threshold` (1.5; the presets use 1.2) times that, photographic ones stored as JPEG
+   * at `jpegQuality` (1 to 100; null keeps every image lossless), flat
+   * ones as Flate with PNG predictors; streams deflated again
+   * (`recompressStreams`), duplicates merged (`mergeDuplicates`), unused
+   * resources dropped (`dropUnused`), thumbnails and private data dropped
+   * (`strip`): all default true. Or a preset name from COMPRESS_PRESETS.
+   * Returns what it did: `{ images, imagesResampled, imagesToJpeg,
+   * streams, duplicates, resourcesDropped, imageBytesBefore,
+   * imageBytesAfter, streamBytesBefore, streamBytesAfter }`.
+   */
+  compress(options = {}) {
+    const o = typeof options === "string" ? COMPRESS_PRESETS[options] : options;
+    if (!o) throw new RangeError(`unknown preset ${options}`);
+    const flags = (o.recompressStreams === false ? 1 : 0) | (o.mergeDuplicates === false ? 2 : 0) | (o.dropUnused === false ? 4 : 0) | (o.strip === false ? 8 : 0);
+    const len = this.run((e, h) => e.compress(h, o.jpegQuality ?? 0, o.maxDpi ?? 0, o.threshold ?? 1.5, flags));
+    return JSON.parse(decoder.decode(this.pdf.output(len)));
+  }
+
+  /**
+   * The transform from page `index`'s default user space to the page as
+   * shown (crop box, its /Rotate plus `extraRotation` degrees clockwise),
+   * top-left origin, y down, in points: `{ matrix: [a, b, c, d, e, f],
+   * width, height }`. Fractions of the shown page are `x / width`, `y /
+   * height`.
+   */
+  viewTransform(index, extraRotation = 0) {
+    return viewTransform(this.page(index), extraRotation);
+  }
+
   // ---- saving ----------------------------------------------------------------------
 
   saveView(options = {}) {
@@ -521,6 +639,84 @@ export class PdfDocument {
   close() {
     if (this.id !== 0 && this.generation === this.pdf.generation) this.pdf.call((e) => e.close_document(this.id));
     this.id = 0;
+  }
+}
+
+/** Compression presets for `compress`: the old rasterising compressor's levels, and lossless. */
+export const COMPRESS_PRESETS = {
+  lossless: { jpegQuality: null, maxDpi: null },
+  light: { jpegQuality: 82, maxDpi: 150, threshold: 1.2 },
+  balanced: { jpegQuality: 68, maxDpi: 120, threshold: 1.2 },
+  strong: { jpegQuality: 50, maxDpi: 96, threshold: 1.2 },
+};
+
+/** `pageText`'s glyph boxes as `{ x, y, width, height }` bounds, one per glyph listed (default user space). */
+export function glyphBounds(text, k) {
+  const q = text.quads;
+  const xs = [q[k * 8], q[k * 8 + 2], q[k * 8 + 4], q[k * 8 + 6]];
+  const ys = [q[k * 8 + 1], q[k * 8 + 3], q[k * 8 + 5], q[k * 8 + 7]];
+  const x = Math.min(...xs), y = Math.min(...ys);
+  return { x, y, width: Math.max(...xs) - x, height: Math.max(...ys) - y };
+}
+
+/** Matches of `term` in a `pageText` result (see PdfDocument.findText). */
+export function findInText(text, term, pad = 0.5) {
+  const wanted = [...String(term).toLowerCase()].filter((c) => !/\s/.test(c)).join("");
+  if (!wanted) return [];
+  let chars = "";
+  const owner = [];
+  for (let k = 0; k < text.count; k++) {
+    const piece = text.text.slice(text.starts[k], text.starts[k] + text.lengths[k]).toLowerCase();
+    for (const c of piece) {
+      if (/\s/.test(c)) continue;
+      chars += c;
+      for (let u = 0; u < c.length; u++) owner.push(k);
+    }
+  }
+  const out = [];
+  let from = 0;
+  for (;;) {
+    const at = chars.indexOf(wanted, from);
+    if (at < 0) break;
+    const glyphs = [...new Set(owner.slice(at, at + wanted.length))];
+    out.push({ glyphs, boxes: lineBoxes(text, glyphs, pad) });
+    from = at + wanted.length;
+  }
+  return out;
+}
+
+/** Boxes over glyphs: one per run on the same upright line, one per glyph otherwise. */
+export function lineBoxes(text, glyphs, pad = 0.5) {
+  const out = [];
+  let lastY = null;
+  for (const k of glyphs) {
+    const q = text.quads;
+    const b = glyphBounds(text, k);
+    const box = { x: b.x - pad, y: b.y - pad, width: b.width + 2 * pad, height: b.height + 2 * pad };
+    const upright = Math.abs(q[k * 8 + 1] - q[k * 8 + 3]) < 1e-3;
+    const prev = out[out.length - 1];
+    if (prev && upright && lastY !== null && Math.abs(q[k * 8 + 1] - lastY) < 1e-3 && box.x <= prev.x + prev.width + box.height) {
+      const x0 = Math.min(prev.x, box.x), y0 = Math.min(prev.y, box.y);
+      const x1 = Math.max(prev.x + prev.width, box.x + box.width), y1 = Math.max(prev.y + prev.height, box.y + box.height);
+      Object.assign(prev, { x: x0, y: y0, width: x1 - x0, height: y1 - y0 });
+    } else {
+      out.push(box);
+    }
+    lastY = upright ? q[k * 8 + 1] : null;
+  }
+  return out;
+}
+
+/** See PdfDocument.viewTransform; `page` is a `page(i)` result. */
+export function viewTransform(page, extraRotation = 0) {
+  const c = page.cropBox;
+  const x0 = c.x, y0 = c.y, x1 = c.x + c.width, y1 = c.y + c.height;
+  const rotation = ((((page.rotation + extraRotation) % 360) + 360) % 360);
+  switch (rotation) {
+    case 90: return { matrix: [0, 1, 1, 0, -y0, -x0], width: c.height, height: c.width };
+    case 180: return { matrix: [-1, 0, 0, 1, x1, -y0], width: c.width, height: c.height };
+    case 270: return { matrix: [0, -1, -1, 0, y1, x1], width: c.height, height: c.width };
+    default: return { matrix: [1, 0, 0, -1, -x0, y1], width: c.width, height: c.height };
   }
 }
 
