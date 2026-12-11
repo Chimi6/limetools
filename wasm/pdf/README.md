@@ -6,8 +6,11 @@ or any TrueType or OpenType font, subset to the glyphs used), images (JPEG
 as it is, PNG with transparency), rectangles, ellipses, lines and SVG
 paths with opacity and blend modes; read and write the document
 information and XMP metadata; open encrypted files (RC4 and AES, user or
-owner password) and save them encrypted with AES-256 or not at all. Files
-never leave the machine. The module has no dependencies and no JavaScript
+owner password) and save them encrypted with AES-256 or not at all; read
+each page's text with every glyph's position; redact for real (what is
+under a box leaves the file, the rest of the page stays text); and make
+files smaller without turning pages into pictures. Files never leave the
+machine. The module has no dependencies and no JavaScript
 beyond `pdf.js`, the one small file that moves bytes in and out.
 
 It replaces pdf-lib in LimeKit's PDF tools: 40 to 60 times faster on large
@@ -128,6 +131,57 @@ document lives inside the module until `close()`.
   random salts of encryption).
 - `close()` frees the document.
 
+**Text, redaction, compression** (0.2):
+
+- `pageText(i)`: `{ text, count, quads, starts, lengths, invisible }`.
+  Glyph `k`'s text is `text.slice(starts[k], starts[k] + lengths[k])`
+  (UTF-16 offsets, as JavaScript counts), its box the quad
+  `quads[8k .. 8k + 8]` (baseline start, baseline end, top end, top start,
+  each x then y, in PDF points of the page's default user space, y up),
+  `invisible[k]` 1 for invisible text (an OCR layer). Glyphs come in
+  content order, through form XObjects; `text` also holds the spaces and
+  line breaks the gaps call for.
+- `findText(i, term, { pad = 0.5, text })`: matches ignoring case and
+  white space, `[{ glyphs, boxes }]`, the boxes (`{ x, y, width,
+  height }`, user space) one per line a match is on, grown by `pad`.
+  `findInText(text, term, pad)` does the same on a `pageText` result.
+- `redactPage(i, boxes, { fill, paths, images, annotations })`: removes
+  what is under the boxes (user space) from the file: glyphs (the rest of
+  each line keeps its place and stays text), image pixels (JPEG blocks in
+  the DCT domain, so the rest of a photo is unchanged; other images
+  decoded and stored again losslessly), paths inside a box (`paths:
+  "touched"` removes every path a box meets), annotations and form fields
+  a box meets (`annotations: false` keeps them), the content of forms
+  under it; clips the page to the outside of the boxes and paints them in
+  `fill` (default black, null for none). `images: "remove"` drops whole
+  images instead of pixels. Returns `{ glyphs, images, paths,
+  annotations, forms, flatten }`; `flatten` is null, or the reason the
+  page could not be redacted safely (an image under a box in a format the
+  module does not decode, JBIG2, CCITT or JPEG 2000; a font whose metrics
+  are not known near a box), in which case the page is unchanged and the
+  caller should flatten it to an image.
+- `scrubText(terms, replacement = "")`: replaces the terms (case ignored)
+  in every text string and XMP packet: document information, bookmarks,
+  form field values, annotation contents, alternate texts. Returns how
+  many strings changed.
+- `compress(options | preset)`: makes the document smaller in place
+  (save afterwards) without rasterising: `maxDpi` and `threshold` (images
+  shown above `maxDpi × threshold` are resampled to `maxDpi`),
+  `jpegQuality` (photographic images become JPEG at it; null keeps every
+  image lossless; flat ones stay Flate with PNG predictors; JPEGs not
+  resampled are re-coded losslessly with optimal Huffman tables),
+  `recompressStreams`, `mergeDuplicates`, `dropUnused`, `strip`
+  (thumbnails, private application data): all true by default. Presets in
+  `COMPRESS_PRESETS`: `lossless`, `light` (150 dpi, quality 82),
+  `balanced` (120, 68), `strong` (96, 50). Returns `{ images,
+  imagesResampled, imagesToJpeg, streams, duplicates, resourcesDropped,
+  imageBytesBefore, imageBytesAfter, streamBytesBefore, streamBytesAfter }`.
+- `viewTransform(i, extraRotation = 0)`: `{ matrix, width, height }`,
+  from user space to the page as shown (crop box, `/Rotate` plus
+  `extraRotation`, top-left origin, y down, points), to map boxes drawn on
+  a rendered page into user space and back. `viewTransform(page(i),
+  extra)` is exported too.
+
 **Helpers**: `permissionBits(permissions)` (the /P value),
 `pdfDate(date)`, `parsePdfDate(text)`, `PdfError` (`code`, `message`).
 
@@ -137,8 +191,10 @@ open at the time are gone.
 
 ## Size and speed
 
-`pdf.wasm` is 450 KB, 159 KB with brotli (`size-budget` holds it under
-470,000 bytes); `pdf.js` adds 5 KB. pdf-lib 1.17.1 is 525 KB minified,
+`pdf.wasm` is 762 KB, 311 KB gzipped, 253 KB with brotli (`size-budget` holds it under 790,000 bytes;
+0.1.0 was 450 KB, 159 KB with brotli: the interpreter, redaction,
+compression and Sublime's JPEG codec are the difference, see
+`crates/pdf/README.md`); `pdf.js` adds 8 KB. pdf-lib 1.17.1 is 525 KB minified,
 166 KB with brotli (161.6 KB as LimeKit's bundler splits it with pako),
 without encryption, object streams, or any font beyond the standard 14
 (which needs @pdf-lib/fontkit, another 700 KB).
@@ -155,7 +211,9 @@ Sublime's bench files):
 | stamp 300 pages (two texts, a rectangle, rotate) | 21 ms | 1,398 ms | 2.9 / 5.7 MB |
 | create 300 pages of 40 lines each | 23 ms | 257 ms | 0.14 / 0.31 MB |
 
-Headless Firefox times are in `crates/pdf/README.md`.
+Headless Firefox times are in `crates/pdf/README.md`, with redaction
+(14 pages, 465 matches, 157 ms) and compression numbers against the
+rasterising compressor, Ghostscript and qpdf.
 
 `opt-level` is the workspace's `"s"`: `"z"` saved 2.5 KB with brotli and
 cost 25 to 60% of the speed (`crates/pdf/README.md`, "Size").

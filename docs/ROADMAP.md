@@ -8,6 +8,13 @@ matters to a browser tool: speed, size, robustness.
 
 ## Released
 
+- **pdf 0.2.0**: a content-stream interpreter, text with glyph positions,
+  true redaction (text, image pixels with JPEGs blanked in the DCT domain,
+  paths, forms, annotations; scrubbing of metadata) and compression that
+  keeps pages as pages (resampling where shown, JPEG for photographs,
+  lossless JPEG re-coding, deflate at maximum effort, duplicate merging).
+  For LimeKit's Redact PDF, Compress PDF and PDF Studio.
+
 - **audio 0.1.0**: time-stretch (WSOLA and a phase vocoder), pitch shift,
   resampling, EBU R128 loudness and true peak, normalisation with a
   true-peak limiter, gain, fades, waveform peaks. For LimeKit's Audio Speed
@@ -73,14 +80,14 @@ matters to a browser tool: speed, size, robustness.
    present limit, see the crate README); a SIMD build if the locator becomes
    the bottleneck.
 
-- **pdf 0.2**: true redaction in content streams (text-showing operators
-  and glyphs under a box removed, image pixels under it blanked), beside
-  LimeKit's rasterising flatten, marked experimental until a corpus shows
-  it robust; recompression (images downsampled, duplicate streams and
-  fonts merged); move onto Sublime's `sublime::pdf` facade and its
-  `features = ["pdf"]` build, deleting `cos::xref`, `cos::write` and the
-  reading half of `crypt`. Rendering stays with pdf.js until Sublime's
-  own PDF to PNG renderer exists (Sublime's, not limetools').
+- **pdf 0.3**: CCITT fax and JBIG2 decoders so scanned pages under a
+  redaction box are blanked instead of flattened; Type1 to CFF conversion
+  and subsetting of embedded fonts in compression (where Ghostscript
+  still wins on text-heavy files), JPEG re-quantisation in the DCT domain;
+  then the move onto Sublime's `sublime::pdf` facade and its `features =
+  ["pdf"]` build, deleting `cos::xref`, `cos::write` and the reading half
+  of `crypt`. Rendering stays with pdf.js until Sublime's own PDF to PNG
+  renderer exists (Sublime's, not limetools').
 
 ## Candidates
 
