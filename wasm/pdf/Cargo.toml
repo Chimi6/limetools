@@ -1,6 +1,6 @@
 [package]
 name = "limetools-pdf-wasm"
-version = "0.2.0"
+version = "0.2.1"
 description = "The pdf module as a dependency-free WebAssembly module"
 edition.workspace = true
 rust-version.workspace = true
@@ -11,8 +11,15 @@ publish = false
 [lib]
 crate-type = ["cdylib", "rlib"]
 
+[features]
+# pdf.wasm: the core's exports plus page text, redaction, scrubbing and
+# compression. Without it (build.sh's pdf-core.wasm) the module has the
+# same exports less those four and no content interpreter or JPEG codec.
+default = ["full"]
+full = ["pdf/full"]
+
 [dependencies]
-pdf = { package = "limetools-pdf", path = "../../crates/pdf" }
+pdf = { package = "limetools-pdf", path = "../../crates/pdf", default-features = false }
 
 [lints.rust]
 # The export layer is the one place with `unsafe`: turning the host's

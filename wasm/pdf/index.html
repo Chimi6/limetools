@@ -20,9 +20,9 @@
 <button id="go">Make PDF</button>
 <div id="log"></div>
 <script type="module">
-  import { PdfModule } from "./pdf.js";
+  import { loadPdf } from "./pdf.js";
   const log = (t) => { document.getElementById("log").textContent += t + "\n"; };
-  const pdf = await PdfModule.load(new URL("./pdf.wasm", import.meta.url));
+  const pdf = await loadPdf(); // pdf-core.wasm: nothing here reads page content
   log(`pdf ${pdf.version} loaded`);
   document.getElementById("go").onclick = async () => {
     const t = performance.now();

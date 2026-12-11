@@ -266,6 +266,15 @@ against 3.0 MB: garbage dropped and content deflated).
 
 ## Size
 
+Two builds (feature `full`, the default, and without it): the core,
+450 KB, 190 KB gzipped, 158.5 KB with brotli, the size of 0.1.0, for
+everything that does not read page content; and the full build. Without
+`full` the content interpreter, the font model, redaction, scrubbing,
+compression and the JPEG codec are not compiled: the core decodes no
+images (a JPEG is embedded as it is, `jpeg_info` reads its header) and
+needs no codec. LimeKit's Merge, Split, Rotate and the other page tools
+load the core; Redact and Compress the full build.
+
 0.2.0: 762 KB, 311 KB gzipped, 253 KB with brotli. 0.1.0 was 450 KB, 159 KB with brotli. The
 interpreter, fonts, redaction and compression are about 120 KB of code;
 Sublime's JPEG decoder and encoder about 85 KB (its encoder's

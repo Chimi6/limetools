@@ -7,6 +7,33 @@ cut from. Every change a user can see adds a line under Unreleased.
 
 ## [Unreleased]
 
+## [pdf 0.2.1] - 2026-12-10
+
+A core build for the tools that do not read page content, so LimeKit's
+Merge, Split, Rotate and the other page tools stop downloading the
+interpreter and the JPEG codec.
+
+### Added
+
+- `pdf-core.wasm`: load, save and repair, page operations, drawing (text
+  in standard and embedded fonts, images, paths, opacity), metadata,
+  encryption and object streams; 450 KB, 190 KB gzipped, 158.5 KB with
+  brotli, the size of 0.1.0. `pdf.wasm` (762 KB, 253 KB with brotli)
+  stays the full build. The crate's default feature `full` gates the
+  content modules; `wasm/pdf/build.sh` builds both.
+- `loadPdf({ full, base, read })` in `pdf.js`: the core by default, the
+  full build with `full: true`, each loaded once; `pdf.full`; `BUILDS`.
+  On the core the content methods throw a `PdfError` with code
+  `needs-full`.
+- CI: the smoke test runs against both builds, each with its own size
+  budget (`size-budget-core`: 470,000); the crate's tests, clippy and the
+  corpus round trips also run without `full`.
+
+### Changed
+
+- `copyPages` between documents of different modules throws a `PdfError`
+  (`bad-handle`) instead of using a wrong handle.
+
 ## [imagefx 0.2.0] - 2026-12-10
 
 Animated PNG and PNG writing, and GIF, PNG and APNG reading, written from
