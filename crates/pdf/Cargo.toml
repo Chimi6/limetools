@@ -1,6 +1,6 @@
 [package]
 name = "limetools-pdf"
-version = "0.2.0"
+version = "0.2.1"
 description = "PDF editing (load, save, page operations, drawing, metadata, encryption, text with positions, true redaction, compression) on Sublime's PDF object model"
 edition.workspace = true
 rust-version.workspace = true
@@ -24,5 +24,27 @@ name = "pdf"
 hash = { package = "limetools-hash", path = "../hash" }
 sublime = { git = "https://github.com/Chimi6/Sublime", tag = "v1.1.4" }
 
+[features]
+default = ["full"]
+# Everything that reads page content: the content-stream interpreter, page
+# text with positions, true redaction, metadata scrubbing, compression and
+# image recompression (with Sublime's JPEG codec). Without it the crate is
+# the core build: load, save and repair, page operations, drawing,
+# metadata and encryption (wasm/pdf builds both, as pdf-core.wasm and
+# pdf.wasm).
+full = []
+
 [lints]
 workspace = true
+
+[[example]]
+name = "pdftool"
+required-features = ["full"]
+
+[[test]]
+name = "content_corpus"
+required-features = ["full"]
+
+[[test]]
+name = "redaction"
+required-features = ["full"]

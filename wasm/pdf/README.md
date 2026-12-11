@@ -17,15 +17,29 @@ It replaces pdf-lib in LimeKit's PDF tools: 40 to 60 times faster on large
 files, a little smaller, with encryption, object streams and Unicode text
 that pdf-lib does not have (numbers below).
 
+## Two builds
+
+- `pdf-core.wasm` (450 KB, 158.5 KB with brotli): open, repair, save,
+  page operations, drawing, metadata, encryption.
+- `pdf.wasm` (762 KB, 253 KB with brotli): the core plus page text with
+  positions, redaction, scrubbing and compression.
+
+One `pdf.js` drives both, with the same API: `loadPdf()` loads the core,
+`loadPdf({ full: true })` the full build, each once per page. On the core,
+`pageText`, `findText`, `redactPage`, `scrubText` and `compress` throw a
+`PdfError` with code `needs-full`; `pdf.full` says which build is loaded.
+A document belongs to the module that opened it (`copyPages` between the
+two throws): carry one over with `full.open(doc.save())`.
+
 ## Use it on a page
 
-Put `pdf.wasm` and `pdf.js` next to your page (served over HTTP(S):
-browsers refuse to fetch a module from `file://`) and:
+Put `pdf-core.wasm`, `pdf.wasm` and `pdf.js` next to your page (served
+over HTTP(S): browsers refuse to fetch a module from `file://`) and:
 
 ```html
 <script type="module">
-  import { PdfModule } from "./pdf.js";
-  const pdf = await PdfModule.load(new URL("./pdf.wasm", import.meta.url));
+  import { loadPdf } from "./pdf.js";
+  const pdf = await loadPdf(); // pdf-core.wasm; loadPdf({ full: true }) for pdf.wasm
 
   // Merge two files, stamp every page, protect the result.
   const [a, b] = await Promise.all([fileA, fileB].map((f) => pdf.openBlob(f)));
@@ -51,8 +65,13 @@ document lives inside the module until `close()`.
 
 **`PdfModule`**
 
+- `loadPdf({ full, base, read })`: the module, loaded once per build and
+  shared; the core by default, the full build with `full: true`. `base`
+  is the folder's URL (default: `pdf.js`'s own); `read(name)` returns what
+  to load instead (bytes in node). `BUILDS` names the two files.
 - `PdfModule.load(source)`: `source` is a URL, a `Response`, an
-  `ArrayBuffer` or a `Uint8Array` of `pdf.wasm`.
+  `ArrayBuffer` or a `Uint8Array` of `pdf.wasm` or `pdf-core.wasm`.
+- `pdf.full`: whether the content methods are there.
 - `pdf.version`: e.g. `"0.1.0"`.
 - `pdf.open(bytes, { password })`: a `PdfDocument` from a `Uint8Array` or
   `ArrayBuffer`. Damaged files are repaired as they open (a broken or
@@ -191,9 +210,10 @@ open at the time are gone.
 
 ## Size and speed
 
-`pdf.wasm` is 762 KB, 311 KB gzipped, 253 KB with brotli (`size-budget` holds it under 790,000 bytes;
-0.1.0 was 450 KB, 159 KB with brotli: the interpreter, redaction,
-compression and Sublime's JPEG codec are the difference, see
+`pdf.wasm` is 762 KB, 311 KB gzipped, 253 KB with brotli (`size-budget` holds it under 790,000 bytes);
+`pdf-core.wasm` is 450 KB, 190 KB gzipped, 158.5 KB with brotli
+(`size-budget-core`: 470,000), as 0.1.0 was: the interpreter, redaction,
+compression and Sublime's JPEG codec are the difference (see
 `crates/pdf/README.md`); `pdf.js` adds 8 KB. pdf-lib 1.17.1 is 525 KB minified,
 166 KB with brotli (161.6 KB as LimeKit's bundler splits it with pako),
 without encryption, object streams, or any font beyond the standard 14

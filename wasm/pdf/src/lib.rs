@@ -20,9 +20,11 @@
 //! the pointers these return, and Rust only sees its own `Vec`s.
 
 use pdf::{
-    Blend, Color, CompressOptions, Document, Encryption, Error, FontId, ImageId, ImageMode, Paint,
-    PathMode, Permissions, RedactOptions, SaveOptions, StandardFont,
+    Blend, Color, Document, Encryption, Error, FontId, ImageId, Paint, Permissions, SaveOptions,
+    StandardFont,
 };
+#[cfg(feature = "full")]
+use pdf::{CompressOptions, ImageMode, PathMode, RedactOptions};
 use std::cell::RefCell;
 
 struct State {
@@ -745,6 +747,8 @@ pub extern "C" fn save(
 }
 
 // ---- content: text, redaction, scrubbing, compression ---------------------
+// The full build only (feature `full`, pdf.wasm); pdf-core.wasm has none
+// of these exports, and pdf.js loads the full build for them.
 
 /// Page `page`'s text with positions, binary in the output buffer:
 /// u32 glyph count, u32 text length (bytes), then per glyph eight f32
@@ -752,6 +756,7 @@ pub extern "C" fn save(
 /// default user space), u32 start and u32 length in the text (UTF-16
 /// units), u32 flags (bit 0: invisible), then the text as UTF-8. All
 /// little-endian.
+#[cfg(feature = "full")]
 #[unsafe(no_mangle)]
 pub extern "C" fn page_text(handle: u32, page: u32) -> i32 {
     with_doc(handle, |d, _, out| {
@@ -779,6 +784,7 @@ pub extern "C" fn page_text(handle: u32, page: u32) -> i32 {
 /// touches, bit 2 remove whole images, bit 3 keep annotations. The fill
 /// is (r, g, b). The report goes to the output buffer as JSON:
 /// `{"glyphs","images","paths","annotations","forms","flatten":null|text}`.
+#[cfg(feature = "full")]
 #[unsafe(no_mangle)]
 pub extern "C" fn redact_page(
     handle: u32,
@@ -849,6 +855,7 @@ pub extern "C" fn redact_page(
 /// Replaces the terms (the first `len` input bytes, one term a line) in
 /// every text string and XMP packet with the `replacement_len` bytes that
 /// follow. Returns how many strings changed.
+#[cfg(feature = "full")]
 #[unsafe(no_mangle)]
 pub extern "C" fn scrub_text(handle: u32, len: usize, replacement_len: usize) -> i32 {
     with_doc(handle, |d, input, _| {
@@ -865,6 +872,7 @@ pub extern "C" fn scrub_text(handle: u32, len: usize, replacement_len: usize) ->
 /// stream recompression, bit 1 skip duplicate merging, bit 2 keep unused
 /// resources, bit 3 keep thumbnails and private data. The report goes to
 /// the output buffer as JSON.
+#[cfg(feature = "full")]
 #[unsafe(no_mangle)]
 pub extern "C" fn compress(
     handle: u32,

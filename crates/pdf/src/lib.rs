@@ -10,6 +10,11 @@
 //! metadata scrubbing (`Document::scrub_text`) and compression that keeps
 //! pages as pages (`Document::compress`).
 //!
+//! The four content features (text, redaction, scrubbing, compression)
+//! are the default feature `full`; without it the crate is the core:
+//! everything else above, with neither the content interpreter nor a
+//! JPEG codec.
+//!
 //! The object layer is Sublime's (`sublime::io::pdf`), pinned by tag: see
 //! `cos` for what is shared and what is here until Sublime exposes it.
 //!
@@ -24,34 +29,46 @@
 //! assert_eq!(again.page_count(), 1);
 //! ```
 
+#[cfg(feature = "full")]
 pub mod compress;
+#[cfg(feature = "full")]
 pub mod content;
 pub mod cos;
 pub mod crypt;
 mod doc;
 mod draw;
 mod font;
+#[cfg(feature = "full")]
 mod fonts;
 pub mod geom;
 mod image;
+#[cfg(feature = "full")]
 mod interp;
+#[cfg(feature = "full")]
 mod jpeg;
+#[cfg(feature = "full")]
 mod raster;
+#[cfg(feature = "full")]
 mod redact;
 mod save;
+#[cfg(feature = "full")]
 mod scrub;
 mod svg;
+#[cfg(feature = "full")]
 mod text;
 
+#[cfg(feature = "full")]
 pub use compress::{CompressOptions, CompressReport};
 pub use crypt::{Permissions, Security};
 pub use doc::{Data, Document, PageInfo, Stream, decode_text, encode_text, normalize_rotation};
 pub use draw::{Blend, Color, Paint};
 pub use font::{FontId, StandardFont};
 pub use image::ImageId;
+#[cfg(feature = "full")]
 pub use redact::{GLYPH_INSET, ImageMode, PathMode, RedactOptions, RedactReport};
 pub use save::{Encryption, SaveOptions};
 pub use svg::{Segment, parse as parse_svg_path};
+#[cfg(feature = "full")]
 pub use text::{PageText, TextGlyph};
 
 #[derive(Debug, Clone, PartialEq, Eq)]

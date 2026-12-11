@@ -37,6 +37,8 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
       - run: cargo test --workspace --all-targets
+      # pdf's core build (no feature `full`: pdf-core.wasm).
+      - run: cargo test -p limetools-pdf --no-default-features --all-targets
 
   rates:
     name: decode-rate floor
@@ -75,6 +77,8 @@ jobs:
       # barcode's encoder-only builds (no_std, their own allocator).
       - run: cargo clippy --release --target wasm32-unknown-unknown -p limetools-barcode-wasm --no-default-features --features encode-qr -- -D warnings
       - run: cargo clippy --release --target wasm32-unknown-unknown -p limetools-barcode-wasm --no-default-features --features encode-linear -- -D warnings
+      # pdf's core build (pdf-core.wasm).
+      - run: cargo clippy --release --target wasm32-unknown-unknown -p limetools-pdf-wasm --no-default-features -- -D warnings
       - run: cargo clippy --release --target wasm32-unknown-unknown -p limetools-matte-wasm -- -D warnings
         env:
           RUSTFLAGS: "-D warnings -C target-feature=+simd128"
@@ -95,6 +99,8 @@ jobs:
       # fetched, never committed.
       - run: ./scripts/pdf-corpus.sh
       - run: cargo test --release -p limetools-pdf --test corpus -- --nocapture
+      # The same round trips through the core build.
+      - run: cargo test --release -p limetools-pdf --no-default-features --test corpus -- --nocapture
       - run: cargo build --release -p limetools-pdf --example roundtrip
       # Every fourth file through qpdf and poppler (all of them locally).
       - run: python3 bench/pdf/check.py --every=4

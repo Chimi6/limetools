@@ -2,8 +2,8 @@
 // No bundler and no dependencies; an ES module that works in a page, a
 // worker, or node.
 //
-//   import { PdfModule } from "./pdf.js";
-//   const pdf = await PdfModule.load(new URL("./pdf.wasm", import.meta.url));
+//   import { loadPdf } from "./pdf.js";
+//   const pdf = await loadPdf();                 // pdf-core.wasm, next to this file
 //   const a = pdf.open(bytesA), b = pdf.open(bytesB, { password: "secret" });
 //   const out = pdf.create();
 //   out.copyPages(a, [0, 2]);
@@ -24,6 +24,14 @@
 // images are anchored at their bottom-left corner (the baseline start for
 // text) and turned `rotate` degrees counter-clockwise about it. Colors
 // are [r, g, b] with components 0 to 1.
+//
+// Two builds share this file: pdf-core.wasm (load, save, page operations,
+// drawing, metadata, encryption) and pdf.wasm (all of that, plus page text
+// with positions, redaction, scrubbing and compression). `loadPdf()` loads
+// the core, `loadPdf({ full: true })` the full build, each once. On the
+// core, the four content methods throw a PdfError with code "needs-full".
+// A document belongs to the module that opened it: to carry one over,
+// `full.open(doc.save())`.
 //
 // A call that traps (out of memory) leaves the module broken, so it is
 // replaced by a fresh instance: that call throws, the documents open at
@@ -48,7 +56,7 @@ const ERRORS = {
 
 const LINE_CAPS = { butt: 0, round: 1, square: 2, projecting: 2 };
 
-/** An error from the module; `code` is one of not-pdf, password, unsupported, damaged, no-page, bad-handle, font, image, lost. */
+/** An error from the module; `code` is one of not-pdf, password, unsupported, damaged, no-page, bad-handle, font, image, lost, needs-full. */
 export class PdfError extends Error {
   constructor(message, code) {
     super(message);
@@ -60,8 +68,33 @@ export class PdfError extends Error {
 const encoder = new TextEncoder();
 const decoder = new TextDecoder();
 
+/** The two builds' file names: `loadPdf()` loads `core`, `loadPdf({ full: true })` `full`. */
+export const BUILDS = { core: "pdf-core.wasm", full: "pdf.wasm" };
+
+const loaded = new Map();
+
+/**
+ * The module, loaded once per build and shared: the core build by default,
+ * the full one with `{ full: true }`. `base` is the URL of the folder the
+ * .wasm files are in (default: this file's); `read(name)`, if given,
+ * returns what to load instead (a URL, Response, ArrayBuffer or Uint8Array,
+ * or a promise of one), e.g. `(name) => readFileSync(dir + name)` in node.
+ * A failed load is not cached.
+ */
+export function loadPdf({ full = false, base = new URL(".", import.meta.url), read = null } = {}) {
+  const name = full ? BUILDS.full : BUILDS.core;
+  const key = `${read ? "read:" : String(base)}${name}`;
+  let module = loaded.get(key);
+  if (!module) {
+    module = (async () => PdfModule.load(read ? await read(name) : new URL(name, base)))();
+    loaded.set(key, module);
+    module.catch(() => loaded.delete(key));
+  }
+  return module;
+}
+
 export class PdfModule {
-  /** `source` is a URL, a Response, an ArrayBuffer, or a Uint8Array of `pdf.wasm`. */
+  /** `source` is a URL, a Response, an ArrayBuffer, or a Uint8Array of `pdf.wasm` or `pdf-core.wasm`. */
   static async load(source) {
     let bytes;
     if (source instanceof Uint8Array || source instanceof ArrayBuffer) {
@@ -79,6 +112,16 @@ export class PdfModule {
     this.exports = instance.exports;
     this.module = module;
     this.generation = 0;
+  }
+
+  /** Whether this is the full build (page text, redaction, scrubbing, compression). */
+  get full() {
+    return typeof this.exports.page_text === "function";
+  }
+
+  /** Throws unless this is the full build. */
+  needFull(what) {
+    if (!this.full) throw new PdfError(`${what} needs the full build of the pdf module (pdf.wasm: loadPdf({ full: true }))`, "needs-full");
   }
 
   /** The module's version, e.g. "0.1.0". */
@@ -337,6 +380,7 @@ export class PdfDocument {
    * the new pages' indexes.
    */
   copyPages(source, indexes, at = this.pageCount) {
+    if (source.pdf !== this.pdf) throw new PdfError("copyPages: both documents must be open in the same module", "bad-handle");
     if (!indexes.length) return [];
     const list = new Uint8Array(new Uint32Array(indexes).buffer);
     this.pdf.input(list);
@@ -483,7 +527,7 @@ export class PdfDocument {
     this.run((e, h) => e.set_xmp(h, len));
   }
 
-  // ---- content: text, redaction, compression ----------------------------------------
+  // ---- content: text, redaction, compression (the full build only) ----------------
 
   /**
    * Page `index`'s text with each glyph's position: `{ text, count, quads,
@@ -495,6 +539,7 @@ export class PdfDocument {
    * between glyphs call for, which belong to no glyph.
    */
   pageText(index) {
+    this.pdf.needFull("pageText");
     const len = this.run((e, h) => e.page_text(h, index));
     const out = this.pdf.output(len);
     const view = new DataView(out.buffer, out.byteOffset, out.byteLength);
@@ -546,6 +591,7 @@ export class PdfDocument {
    * image instead.
    */
   redactPage(index, boxes, options = {}) {
+    this.pdf.needFull("redactPage");
     const rects = new Float64Array(boxes.length * 4);
     boxes.forEach((b, k) => rects.set([b.x, b.y, b.x + b.width, b.y + b.height], k * 4));
     this.pdf.input(new Uint8Array(rects.buffer));
@@ -563,6 +609,7 @@ export class PdfDocument {
    * is `redactPage`'s. Returns how many strings changed.
    */
   scrubText(terms, replacement = "") {
+    this.pdf.needFull("scrubText");
     const list = encoder.encode(terms.map((t) => String(t).replace(/[\r\n]+/g, " ")).join("\n"));
     const rep = encoder.encode(replacement);
     this.pdf.input(list, rep);
@@ -583,6 +630,7 @@ export class PdfDocument {
    * imageBytesAfter, streamBytesBefore, streamBytesAfter }`.
    */
   compress(options = {}) {
+    this.pdf.needFull("compress");
     const o = typeof options === "string" ? COMPRESS_PRESETS[options] : options;
     if (!o) throw new RangeError(`unknown preset ${options}`);
     const flags = (o.recompressStreams === false ? 1 : 0) | (o.mergeDuplicates === false ? 2 : 0) | (o.dropUnused === false ? 4 : 0) | (o.strip === false ? 8 : 0);
