@@ -1,11 +1,13 @@
 //! GIF's variable-length-code LZW compressor (GIF89a, appendix F).
 //!
+//! TEMPORARY(sublime): a codec; Sublime will own it (see `codec`).
+//!
 //! The string table is a trie stored as a flat array, `child[code * 2^n +
 //! symbol]`, so extending the current string is one array read: no hashing,
 //! no probing (the classic `compress` and gifenc hash `(code, symbol)` into
-//! a 5003-slot table). The table is 4096 x 256 16-bit entries (2 MB); a
-//! reset clears only the entries that were set, so starting over costs
-//! nothing like clearing 2 MB.
+//! a 5003-slot table). The table is 4096 x 2^n 16-bit entries, grown to
+//! the widest alphabet seen (32 KB for 4-bit pixel art, 2 MB for 8-bit);
+//! a reset clears only the entries that were set.
 //!
 //! When the table fills (4096 codes), the classic encoder emits a clear code
 //! at once. This one keeps coding with the full table ("deferred clear",
@@ -14,10 +16,11 @@
 //! being built, and clears when they get longer: a frame whose content
 //! repeats compresses better without throwing a good table away.
 
+#[cfg(any(test, feature = "testkit"))]
 use alloc::vec;
 use alloc::vec::Vec;
 
-/// A reusable LZW encoder (its 2 MB table is kept between frames).
+/// A reusable LZW encoder (its table is kept between frames).
 pub struct LzwEncoder {
     child: Vec<u16>,
     used: Vec<u32>,
@@ -68,7 +71,7 @@ const WINDOW: u64 = 4096;
 impl LzwEncoder {
     pub fn new() -> Self {
         LzwEncoder {
-            child: vec![0; 4096 * 256],
+            child: Vec::new(),
             used: Vec::with_capacity(4096),
             bytes: Vec::new(),
             defer_clear: true,
@@ -84,6 +87,11 @@ impl LzwEncoder {
         let clear = alpha as u32;
         let eoi = clear + 1;
         self.reset();
+        // The table grows to the alphabet: 4096 codes x 2^n symbols (32 KB
+        // for a 4-bit sprite, 2 MB only for 8-bit pictures).
+        if self.child.len() < 4096 * alpha {
+            self.child.resize(4096 * alpha, 0);
+        }
         let mut bytes = core::mem::take(&mut self.bytes);
         bytes.clear();
         {

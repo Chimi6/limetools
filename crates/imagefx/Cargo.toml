@@ -1,18 +1,22 @@
 [package]
 name = "limetools-imagefx"
-version = "0.1.0"
-description = "Colour quantisation, dithering and a streaming animated-GIF encoder, written from scratch"
+version = "0.2.0"
+description = "Colour quantisation, dithering, animated GIF and APNG encoding and decoding, and PNG, written from scratch"
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 repository.workspace = true
 authors.workspace = true
-keywords = ["gif", "quantization", "dithering", "wasm", "no_std"]
+keywords = ["gif", "apng", "png", "quantization", "no_std"]
 categories = ["multimedia::images", "multimedia::encoding", "no-std", "wasm"]
 publish = false
 
 [lib]
 name = "imagefx"
+
+[dependencies]
+# CRC-32 for PNG chunks: the workspace's own hash module.
+hash = { package = "limetools-hash", path = "../hash" }
 
 [features]
 # A test-only GIF decoder, quality metrics and synthetic images. Never part

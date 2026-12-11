@@ -1,5 +1,5 @@
-//! Colour quantisation, dithering and a streaming animated-GIF encoder,
-//! written from scratch.
+//! Colour quantisation, dithering, animated GIF and APNG encoding and
+//! decoding, and PNG, written from scratch.
 //!
 //! ```
 //! use imagefx::{AnimEncoder, AnimOptions};
@@ -28,6 +28,16 @@
 //! - `gif` and `lzw`: the GIF89a writer, frame by frame, writing only
 //!   changed rectangles, with a trie-based LZW.
 //! - `anim`: all of it for RGBA frames.
+//! - `deflate` and `inflate`: DEFLATE and zlib both ways, with effort
+//!   levels up to optimal parsing.
+//! - `png`: a lossless PNG and APNG encoder (palette with `tRNS`, grey,
+//!   RGB, RGBA; frame-difference optimisation with the APNG disposal and
+//!   blend operations).
+//! - `gifdec`, `pngdec` and `decode`: GIF, PNG and APNG decoders that
+//!   composite frames as browsers do, robust to broken files.
+//! - `codec`: the one door to the file formats (GIF, PNG, APNG). They are
+//!   TEMPORARY(sublime): Sublime will own them, and this seam is where its
+//!   codecs will plug in.
 //!
 //! The crate is `no_std` (it needs `alloc`) and has no dependencies.
 
@@ -39,13 +49,20 @@ extern crate alloc;
 extern crate std;
 
 pub mod anim;
+pub mod codec;
 pub mod color;
+pub mod decode;
+pub mod deflate;
 pub mod dither;
 pub mod gif;
+pub mod gifdec;
 pub mod histogram;
+pub mod inflate;
 pub mod lzw;
 mod math;
 pub mod palette;
+pub mod png;
+pub mod pngdec;
 pub mod quantize;
 pub mod remap;
 mod sort;
@@ -53,8 +70,10 @@ mod sort;
 pub mod testkit;
 
 pub use anim::{AnimEncoder, AnimOptions, PaletteMode};
+pub use codec::{DecodeError, Decoder, FrameMeta, Kind};
+pub use codec::{GifEncoder, GifOptions};
+pub use codec::{PngEncoder, PngOptions, PngPalette, encode_png};
 pub use dither::Dither;
-pub use gif::{GifEncoder, GifOptions};
 pub use histogram::Histogram;
 pub use palette::Palette;
 pub use quantize::{QuantizeOptions, quantize};
