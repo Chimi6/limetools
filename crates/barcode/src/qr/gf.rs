@@ -209,8 +209,9 @@ pub fn correct(block: &mut [u8], ec: usize, erasures: &[usize], spare: usize) ->
 }
 
 /// The `ec` check codewords for `data` (the remainder of data·x^ec divided
-/// by the generator). For the test encoder and the tests.
-#[cfg(any(test, feature = "testkit"))]
+/// by the generator). For the tests (the encoder has its own,
+/// `crate::encode::qr`).
+#[cfg(test)]
 pub fn encode(data: &[u8], ec: usize) -> alloc::vec::Vec<u8> {
     // Generator Π (x - α^i), highest power first, monic.
     let mut g = alloc::vec![1u8];

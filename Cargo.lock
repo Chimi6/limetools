@@ -15,14 +15,14 @@ dependencies = [
 
 [[package]]
 name = "limetools-barcode"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "limetools-barcode",
 ]
 
 [[package]]
 name = "limetools-barcode-wasm"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "limetools-barcode",
 ]

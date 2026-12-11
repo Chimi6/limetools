@@ -1,6 +1,6 @@
 [package]
 name = "limetools-barcode"
-version = "0.2.0"
+version = "0.3.0"
 description = "QR code and 1D barcode decoder (EAN/UPC, Code 128, Code 39, ITF, Codabar) from RGBA pixels, written from scratch"
 edition.workspace = true
 rust-version.workspace = true
@@ -15,9 +15,14 @@ publish = false
 name = "barcode"
 
 [features]
-# A test-only barcode encoder and scene renderer (synthetic test images).
-# Never part of the shipped module.
-testkit = []
+default = ["encode"]
+# The encoder (`barcode::encode`). A feature so that a decoder-only build
+# compiles exactly as before: the encoder's presence in the crate changes
+# LLVM's inlining of shared code in the decoder (+335 bytes measured).
+encode = []
+# Test support: a scene renderer for synthetic test images and debugging
+# hooks. Never part of the shipped module.
+testkit = ["encode"]
 
 [dev-dependencies]
 # The crate itself with the test kit, for the integration tests.
@@ -56,3 +61,7 @@ required-features = ["testkit"]
 [[example]]
 name = "qr_rates"
 required-features = ["testkit"]
+
+[[example]]
+name = "encode_set"
+required-features = ["encode"]

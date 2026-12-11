@@ -1,12 +1,16 @@
 // Proves the module in the browser's execution model under node: loads it,
 // decodes the photo-like fixtures as RGBA and as gray, checks results,
-// options, errors, and the speed of a 1280x720 frame.
-// Run from the repository root after building for wasm32.
+// options, errors, and the speed of a 1280x720 frame; then the encoder
+// builds (smoke-encode.mjs), read back by the decoder.
+// Usage (wasm/barcode/build.sh runs it): node wasm/barcode/smoke.mjs
+//   barcode.wasm barcode-encode-qr.wasm barcode-encode-1d.wasm
 import { readFileSync } from "node:fs";
 import { BarcodeReader, FORMATS } from "./barcode.js";
 import { readPgm, toRgba } from "./pgm.mjs";
+import { smokeEncode } from "./smoke-encode.mjs";
 
-const wasmPath = process.argv[2] ?? new URL("../../target/wasm32-unknown-unknown/release/limetools_barcode_wasm.wasm", import.meta.url);
+const built = (name) => new URL(`../../target/barcode/${name}`, import.meta.url);
+const [wasmPath, qrPath, oneDPath] = [2, 3, 4].map((i, k) => process.argv[i] ?? built(["barcode.wasm", "barcode-encode-qr.wasm", "barcode-encode-1d.wasm"][k]));
 const reader = await BarcodeReader.load(readFileSync(wasmPath));
 const failures = [];
 const check = (condition, what) => { if (!condition) failures.push(what); };
@@ -99,8 +103,10 @@ for (const [w, h] of [[1, 1], [8, 1], [1, 400], [300, 2], [64, 64]]) {
   check(ms < 60, `1280x720 frame took ${ms.toFixed(1)} ms`);
 }
 
+failures.push(...(await smokeEncode(readFileSync(wasmPath), readFileSync(qrPath), readFileSync(oneDPath))));
+
 if (failures.length) {
   console.error(`smoke test failed:\n  ${failures.join("\n  ")}`);
   process.exit(1);
 }
-console.log(`smoke test passed (${Object.keys(expected).length} fixtures)`);
+console.log(`smoke test passed (${Object.keys(expected).length} fixtures, the encoders read back)`);

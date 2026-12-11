@@ -5,6 +5,33 @@ Update this file in the same commit as the change it describes.
 
 ## Now
 
+- 2026-12-10: **barcode 0.3.0: the encoder** (`crates/barcode/src/encode`,
+  `wasm/barcode/src/encode.rs`, `wasm/barcode/barcode-encode.js`). QR
+  codes and the eight 1D formats written from scratch for LimeKit's QR
+  Generator, Bulk QR and a new Barcode Generator, replacing
+  qr-code-styling; the test kit's QR encoder promoted and rebuilt on it.
+  - Method: exact segmentation by a seven-state shortest path in whole
+    bits (brute-force checked); Reed-Solomon from a log-form generator;
+    masks scored by the standard's penalties with early exit; module kinds
+    in the matrix. Code 128 by a shortest path over code sets
+    (brute-force checked).
+  - Builds: `barcode.wasm` unchanged (123,562 bytes; the encoder compiled
+    in made the decoder 335 bytes larger, so it is a feature the decoder
+    build leaves off); `barcode-encode-qr.wasm` 24,702 (11,881 gzipped);
+    `barcode-encode-1d.wasm` 19,954 (9,061). One build with both encoders
+    would be 38 KB; the QR build started at 58 KB (inlined bit writer 4 KB,
+    a sort 3 KB, std 13 KB before `no_std`).
+  - Measured: zxing-cpp 3.2.2 reads all 680 symbols of `encode_set`; under
+    node 26 a symbol takes 52 µs (URL) to 3.1 ms (version 40), 5 to 18 times
+    faster than qrcode-generator 2.0.4 and Nayuki 1.8.0; version 6 where
+    they need 9 on mixed digits and text. Size: 13.9 KB gzipped with its
+    loader, against 14.1 for qr-code-styling, 7.6 for qrcode-generator and
+    4.0 for Nayuki: larger than a bare JavaScript encoder (about 5 KB of
+    it is Rust's panic and allocator code).
+  - Known gaps: no Micro QR or 2D formats besides QR; no automatic
+    structured-append splitting; Kanji needs the host's Shift JIS map and
+    is off with an ECI.
+
 - 2026-12-10: **audio 0.1.0** (`crates/audio`, `wasm/audio`). Audio DSP
   written from scratch for LimeKit's Audio Speed and Audio Volume, which
   used FFmpeg (a 10.2 MB download) for `atempo` and `loudnorm`, and for its

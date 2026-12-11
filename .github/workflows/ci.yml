@@ -72,6 +72,9 @@ jobs:
           for d in wasm/*/; do
             cargo clippy --release --target wasm32-unknown-unknown -p "limetools-$(basename "$d")-wasm" -- -D warnings
           done
+      # barcode's encoder-only builds (no_std, their own allocator).
+      - run: cargo clippy --release --target wasm32-unknown-unknown -p limetools-barcode-wasm --no-default-features --features encode-qr -- -D warnings
+      - run: cargo clippy --release --target wasm32-unknown-unknown -p limetools-barcode-wasm --no-default-features --features encode-linear -- -D warnings
       - run: cargo clippy --release --target wasm32-unknown-unknown -p limetools-matte-wasm -- -D warnings
         env:
           RUSTFLAGS: "-D warnings -C target-feature=+simd128"

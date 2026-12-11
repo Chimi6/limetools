@@ -11,6 +11,11 @@ the machine. The module has no dependencies and no JavaScript beyond
 is 123 KB (53 KB gzipped) and reads a 1280x720 camera frame, QR and 1D
 together, in 10 to 14 ms.
 
+Two more builds write codes, for pages that only generate them and should
+not fetch the decoder: `barcode-encode-qr.wasm` writes QR codes (24.7 KB,
+11.9 KB gzipped) and `barcode-encode-1d.wasm` the 1D formats (20.0 KB,
+9.1 KB gzipped), both driven by `barcode-encode.js` ("Write codes" below).
+
 It is meant for the browsers where the Shape Detection API's
 `BarcodeDetector` is missing (Firefox, Safari, desktop Chrome on Linux and
 Windows), and its results have the `DetectedBarcode` shape, so a page can
@@ -142,10 +147,68 @@ const detect = native
 A call that traps (the module ran out of memory) throws; the reader makes a
 fresh instance from the compiled module first, so the next call works.
 
+## Write codes (`barcode-encode.js`)
+
+```js
+import { BarcodeWriter, KINDS, LINEAR_FORMATS } from "./barcode-encode.js";
+const qrWriter = await BarcodeWriter.load(new URL("./barcode-encode-qr.wasm", import.meta.url));
+const qr = qrWriter.qr("https://example.com", { ecLevel: "M" });
+// qr.size modules a side; qr.isDark(row, col); qr.kind(row, col): "finder", "alignment", ...
+const lin = await BarcodeWriter.load(new URL("./barcode-encode-1d.wasm", import.meta.url));
+const ean = lin.linear("ean_13", "400638133393");
+// { format: "ean_13", text: "4006381333931", widths: [1, 1, 1, 3, 2, ...], guards: [0, 2, 28, 30, 56, 58], quiet: [11, 7], modules: 95 }
+```
+
+- **`BarcodeWriter.load(source)`**: `source` is a URL, a `Response`, an
+  `ArrayBuffer` or a `Uint8Array` of an encoder build. `writer.writesQr`
+  and `writer.writesLinear` say which the build has (a build with the
+  `encode` feature and `decode` has both, and the reader's exports too).
+- **`writer.qr(data, options?)`**: `data` is a string (UTF-8, in the
+  fewest bits any mix of numeric, alphanumeric and byte segments takes) or
+  a `Uint8Array` (binary). Options: `ecLevel` (`"L"`, `"M"` by default,
+  `"Q"`, `"H"`); `minVersion`, `maxVersion` (1 to 40; equal to fix the
+  version); `mask` (0 to 7, or `"auto"`: the standard's penalty);
+  `boostEcl` (raise the level as far as the version still holds the
+  data); `eci` (`true` for UTF-8's ECI 26, or a number; most readers
+  assume UTF-8 without one); `kanji` (write the characters Shift JIS has
+  in Kanji mode, 13 bits each against 24 in UTF-8; the map is built once
+  from `TextDecoder("shift_jis")`; ignored with `eci`). Returns `{ version,
+  ecLevel, mask, size, dataBits, capacityBits, modules, isDark(row, col),
+  kind(row, col) }`: `modules` is `size * size` bytes, row by row, bit 0
+  dark and bits 1-3 the index in `KINDS` (`data`, `finder`, `separator`,
+  `timing`, `alignment`, `format`, `version`, `dark`). Throws a
+  `RangeError` when the data does not fit or an option is wrong.
+- **`writer.linear(format, text, options?)`**: `format` from
+  `LINEAR_FORMATS`. EAN and UPC take their digits with or without the
+  check digit (a wrong one throws); UPC-E takes 6, 7 or 8 digits or the
+  UPC-A it compresses. Code 128 takes characters up to U+00FF in the
+  fewest symbol characters; Codabar takes its data, framed by start and
+  stop letters or not (`A` and `A` by default). Options: `check` (Code
+  39's modulo-43 character, ITF's GS1 check digit), `fullAscii` (Code 39
+  of any ASCII), `gs1` (Code 128 as GS1-128, `"\x1d"` in the text is FNC1),
+  `wide` (2 to 3, the wide-to-narrow ratio of Code 39, ITF and Codabar; 3
+  by default). Returns `{ format, text, widths, guards, quiet, modules }`:
+  what a reader reports, element widths in modules (a bar first), the
+  indices of the bars drawn long (EAN/UPC guards and UPC-A's outer
+  digits), the quiet zones the standard asks for (left, right), and the
+  total width in modules.
+
+Speed against qrcode-generator 2.0.4 and Nayuki's generator, and sizes:
+`crates/barcode/README.md`, "How it writes codes" (5 to 18 times faster
+under node; `bench/encode/bench.mjs`).
+
 ## Size and speed
 
-`barcode.wasm` 0.2.0: 123,566 bytes, 52,874 gzipped (0.1.0, 1D only:
-70,193 and 29,392). `scripts/check-wasm.sh` holds it to `size-budget`
+`barcode.wasm` 0.3.0: 123,562 bytes, 52,848 gzipped: the decoder is
+unchanged from 0.2.0 (123,566; four bytes of source path went), and the
+encoder is not in it. Built from the same crate with the encoder compiled
+in but unused it was 335 bytes larger (LLVM inlines differently), so the
+core crate's `encode` feature is off for this build.
+`barcode-encode-qr.wasm` is 24,702 bytes (11,881 gzipped, budget 26,500)
+and `barcode-encode-1d.wasm` 19,954 (9,061, budget 21,000); one encoder
+build with both would be 38 KB, and the decoder with both encoders 169 KB,
+so each page type loads only its own. (0.1.0, 1D only:
+70,193 and 29,392.) `scripts/check-wasm.sh` holds it to `size-budget`
 (130,000) in CI. Speed on 1280x720 frames, every format on (node 26, mean
 of 20 frames, best of three runs each; `crates/barcode/README.md` has the
 full table):
@@ -200,20 +263,25 @@ two-line helper because its panic message formats floats, which pulled in
 
 ```
 rustup target add wasm32-unknown-unknown
-cargo build --release --target wasm32-unknown-unknown -p limetools-barcode-wasm
-node wasm/barcode/smoke.mjs
+wasm/barcode/build.sh
 ```
 
-The module lands at
-`target/wasm32-unknown-unknown/release/limetools_barcode_wasm.wasm`;
-`scripts/check-wasm.sh` builds it the way releases do (panic paths mapped
-away from the checkout), runs the smoke test, and checks the size budget.
+`build.sh` (which `scripts/check-wasm.sh` runs, the way releases are built)
+makes the three builds into `target/barcode/`: `barcode.wasm` (default
+features: `decode`), `barcode-encode-qr.wasm` (`--no-default-features
+--features encode-qr`) and `barcode-encode-1d.wasm` (`encode-linear`);
+then runs the smoke test on all three (the encoders' symbols read back by
+the decoder, `smoke-encode.mjs`) and checks each size budget
+(`size-budget`, `size-budget-encode-qr`, `size-budget-encode-1d`). The
+encoder-only builds are `no_std` with a trapping panic handler and a small
+size-class allocator (`src/heap.rs`, as in the hash module).
 `node wasm/barcode/bench.mjs DIR` times it on frames written by
 `cargo run --release -p limetools-barcode --features testkit --example speed -- --write DIR`.
 
 ## How it works
 
-`src/lib.rs` exports six C-ABI functions over the module's linear memory:
+`src/decode.rs` (the decoder build) exports six C-ABI functions over the
+module's linear memory:
 `frame(len)` (the pixel buffer, grown as needed and kept), `decode(width,
 height, formats, flags)`, `result_ptr`/`result_len` (the results as JSON,
 written by hand: the standard formatting code would be a third of the
@@ -221,3 +289,8 @@ module), and `version_ptr`/`version_len`. There is no `unsafe` in it: the
 host reads and writes memory through the pointers these return. The
 decoder is `crates/barcode`; its README explains the method and its decode
 rates.
+
+`src/encode.rs` (the encoder builds) exports `enc_input(len)` (the input
+buffer), `qr_encode(...)` with `qr_modules`, `qr_info` and `qr_bits` for
+its result, and `linear_encode(...)` with `enc_output_ptr`/`enc_output_len`
+(its result as JSON); the file's header documents each argument.

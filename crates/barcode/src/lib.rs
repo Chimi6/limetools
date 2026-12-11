@@ -42,6 +42,8 @@ extern crate std;
 
 mod collect;
 mod decode;
+#[cfg(feature = "encode")]
+pub mod encode;
 mod image;
 mod locate;
 mod math;
@@ -49,6 +51,10 @@ mod qr;
 mod scan;
 #[cfg(any(test, feature = "testkit"))]
 pub mod testkit;
+
+#[cfg(feature = "encode")]
+pub use encode::EncodeError;
+pub use qr::symbol::Ec;
 
 use alloc::string::String;
 use alloc::vec::Vec;
