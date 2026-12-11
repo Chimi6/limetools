@@ -7,6 +7,45 @@ cut from. Every change a user can see adds a line under Unreleased.
 
 ## [Unreleased]
 
+## [imagefx 0.2.0] - 2026-12-10
+
+Animated PNG and PNG writing, and GIF, PNG and APNG reading, written from
+scratch, to take LimeKit's Pixel Studio off UPNG.js, gifenc and gifuct-js.
+The file-format codecs are TEMPORARY(sublime): Sublime will own GIF and
+APNG, and imagefx will use its codecs behind the same API.
+
+### Added
+
+- `createApng` / `encodePng`: lossless PNG and APNG (every pixel decodes to
+  the exact RGBA given): palette with `tRNS` (1 to 8 bits), grey, RGB with
+  a `tRNS` key, or RGBA, whichever holds the picture; a preferred palette
+  order or an exact palette; indexed frames; per-frame delays; per frame,
+  the best of three disposals and two blends; still frames merged; effort
+  0 to 9. On Pixel Studio-like sprites against UPNG.js: effort 6 4.5%
+  (APNG) and 14% (sprite sheets) smaller and 2.5 to 3.2 times faster;
+  effort 9 14% and 31% smaller.
+- `decode` / `openImage`: GIF, PNG and APNG to RGBA frames composited as
+  browsers show them (all colour types and depths, Adam7, `tRNS`, APNG
+  disposal and blending, GIF disposal 0 to 3, interlacing, local palettes,
+  loop counts, comments), robust to truncated and damaged files, with a
+  pixel limit; GIF raw frames (indices and palette). 1.5 times UPNG.js on
+  APNG and 2.9 times gifuct-js on GIF.
+- DEFLATE and zlib both ways (lazy matching, optimal parsing, cost-chosen
+  blocks, package-merge Huffman codes).
+- `bench/anim/`: the comparison with UPNG.js, gifenc and gifuct-js, and
+  cross-checks with Pillow (our files decoded by Pillow, Pillow's and
+  ImageMagick's decoded by us).
+- `imagefx::codec`: the one door to the file formats.
+
+### Changed
+
+- The indexed GIF writer is about 30% faster (row-wise diff, reused
+  buffers, an LZW table sized to the alphabet instead of 2 MB per GIF):
+  faster than gifenc on Pixel Studio-like sprites, with 10.5% smaller
+  files.
+- The module is 160 KB (63 KB gzipped), was 78 KB; budget 175,000.
+- `imagefx` depends on the workspace's `hash` crate (CRC-32).
+
 ## [pdf 0.2.0] - 2026-12-10
 
 True redaction and compression that keeps pages as pages, on a new

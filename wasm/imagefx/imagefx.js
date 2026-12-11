@@ -14,6 +14,15 @@
 //   // One image to <= 256 colours:
 //   const { palette, indices } = fx.quantize(imageData, { colors: 64 });
 //
+//   // A lossless PNG, or an animated PNG:
+//   const png = fx.encodePng(imageData, { effort: 9 });
+//   const apng = fx.createApng(width, height, { effort: 9 });
+//   for (const f of frames) apng.addFrame(f, { delay: 100 });
+//   const bytes = apng.finish();
+//
+//   // Any GIF, PNG or APNG back to RGBA frames, composited as browsers do:
+//   const { width, height, frames } = fx.decode(bytes);   // frames[i].rgba, .delay
+//
 // Pixels are copied once into the module's memory; to skip even that,
 // write a frame straight into `gif.frame()` (a view of the module's input
 // buffer, e.g. with VideoFrame.copyTo or WebGL readPixels) and call
@@ -60,6 +69,12 @@ function rgbPalette(palette, rgba) {
     for (let i = 0, j = 0; i < palette.length; i += 4, j += 3) out.set(palette.subarray(i, i + 3), j);
     return out;
   }
+  return palette;
+}
+
+/** A palette as RGBA bytes: from RGBA bytes or an array of [r, g, b, a?]. */
+function rgbaPalette(palette) {
+  if (Array.isArray(palette)) return Uint8Array.from(palette.flatMap((c) => [c[0], c[1], c[2], c[3] ?? 255]));
   return palette;
 }
 
@@ -188,6 +203,95 @@ export class ImageFx {
     );
     if (handle < 0) throw new RangeError("could not create the GIF writer");
     return new GifWriter(this, handle, width, height, true);
+  }
+
+  /**
+   * A lossless PNG of one RGBA image (ImageData, or pixels with width and
+   * height). Every pixel decodes to exactly the bytes given. Options:
+   * `effort` (0 stored to 9 smallest, 6), `palette` (RGBA bytes or [r, g,
+   * b, a] arrays: colours to put first, in this order, when the image
+   * fits a palette; with `paletteMode: "exact"`, exactly the palette to
+   * write), `truecolor` (never a palette). Returns a Uint8Array.
+   */
+  encodePng(pixels, width, height, options) {
+    const img = image(pixels, width, height, options);
+    const png = this.createApng(img.width, img.height, img.options);
+    try {
+      png.addFrame(img.data, { delay: 0 });
+      return png.finish();
+    } finally {
+      png.free();
+    }
+  }
+
+  /**
+   * An animated-PNG writer (one frame makes a plain PNG). Options: those
+   * of `encodePng`, `repeat` (0 loop forever, -1 play once, n repeat n more
+   * times, as for GIF), `optimize` (false writes every frame whole), and
+   * `indexed: true` for frames of palette indices into `palette` (RGBA).
+   */
+  createApng(width, height, options = {}) {
+    int(width, "width", 1, 65535);
+    int(height, "height", 1, 65535);
+    let colors = 0;
+    if (options.palette) {
+      const rgba = rgbaPalette(options.palette);
+      colors = int(rgba.length / 4, "palette size", 1, 256);
+      this.#view(this.#call(() => this.exports.input(rgba.length)), rgba.length).set(rgba);
+    }
+    if (options.indexed && !colors) throw new RangeError("an indexed APNG needs its palette");
+    const exact = options.indexed || options.paletteMode === "exact";
+    const flags = (colors && !exact ? 1 : 0) | (options.optimize === false ? 2 : 0) | (options.truecolor ? 4 : 0);
+    const repeat = int(options.repeat ?? 0, "repeat", -1, 65535);
+    const plays = repeat === 0 ? 0 : repeat + 1;
+    const handle = this.#call(() => this.exports.png_new(width, height, colors, int(options.effort ?? 6, "effort", 0, 9), flags, plays));
+    if (handle < 0) throw new RangeError("could not create the PNG writer");
+    return new PngWriter(this, handle, width, height, !!options.indexed);
+  }
+
+  /**
+   * Decodes a GIF, PNG or APNG (bytes: Uint8Array or ArrayBuffer). Returns
+   * `{ format: "gif" | "png", width, height, repeat, comments, frames }`;
+   * each frame is `{ rgba, delay, x, y, width, height, dispose, blend,
+   * transparentIndex }`, `rgba` the whole picture as browsers show it
+   * while that frame is up, `delay` in ms as written (0 stays 0). Options:
+   * `maxPixels` (2^28), `maxFrames`, and `raw: true` (GIF only) for the
+   * file's own frames instead: `indices` (one byte a pixel of the frame's
+   * rectangle) and `palette` (RGB bytes) in place of `rgba`.
+   */
+  decode(bytes, options = {}) {
+    const reader = this.openImage(bytes, options);
+    try {
+      const frames = [];
+      const max = options.maxFrames ?? Infinity;
+      while (frames.length < max) {
+        const f = options.raw ? reader.nextRaw() : reader.next();
+        if (!f) break;
+        frames.push(f);
+      }
+      const { format, width, height, repeat, comments } = reader;
+      return { format, width, height, repeat, comments, frames };
+    } finally {
+      reader.free();
+    }
+  }
+
+  /**
+   * Opens a GIF, PNG or APNG to read frame by frame (`next()`, `nextRaw()`,
+   * `rewind()`, `free()`), for files too big to hold every frame. Throws
+   * a RangeError for a file that is not one (or too large).
+   */
+  openImage(bytes, options = {}) {
+    const data = bytes instanceof ArrayBuffer ? new Uint8Array(bytes) : bytes;
+    const ptr = this.#call(() => this.exports.input(data.length));
+    this.#view(ptr, data.length).set(data);
+    const max = int(options.maxPixels ?? 2 ** 28, "maxPixels", 1, 2 ** 32 - 1);
+    const handle = this.#call(() => this.exports.decode_open(data.length, max >>> 0));
+    if (handle < 0) {
+      const why = { [-2]: "not a GIF or PNG", [-3]: "a broken image header", [-4]: "no image in the file", [-5]: "larger than maxPixels" }[handle] ?? "unreadable";
+      throw new RangeError(`could not decode: ${why}`);
+    }
+    return new ImageReader(this, handle);
   }
 
   #view(ptr, length) {
@@ -334,6 +438,136 @@ export class GifWriter {
   }
 
   /** Drops the writer without finishing. */
+  free() {
+    if (this.handle >= 0 && this.generation === this.fx.generation) this.fx.exports.gif_free(this.handle);
+    this.handle = -1;
+  }
+}
+
+/** Writes a PNG or APNG: frames are held, encoded on `finish`. */
+export class PngWriter {
+  constructor(fx, handle, width, height, indexed) {
+    this.fx = fx;
+    this.handle = handle;
+    this.width = width;
+    this.height = height;
+    this.indexed = indexed;
+    this.generation = fx.generation;
+    this.frames = 0;
+  }
+
+  #live() {
+    if (this.handle < 0) throw new Error("this PNG writer is finished");
+    if (this.generation !== this.fx.generation) throw new Error("the imagefx module was reloaded; this PNG writer is gone");
+  }
+
+  /** Adds a frame (RGBA, or indices for an indexed writer) shown for `delay` ms (100). */
+  addFrame(pixels, options = {}) {
+    this.#live();
+    if (pixels && typeof pixels === "object" && "data" in pixels && "width" in pixels) {
+      if (pixels.width !== this.width || pixels.height !== this.height) {
+        throw new RangeError(`frame is ${pixels.width}x${pixels.height}, the PNG is ${this.width}x${this.height}`);
+      }
+      pixels = pixels.data;
+    }
+    const length = this.width * this.height * (this.indexed ? 1 : 4);
+    if (!pixels || pixels.length !== length) throw new RangeError(`expected ${length} bytes a frame, got ${pixels?.length}`);
+    const ptr = this.fx.call(() => this.fx.exports.input(length));
+    this.fx.view(ptr, length).set(pixels);
+    const delay = Math.max(0, Math.round(options.delay ?? 100));
+    if (this.fx.call(() => this.fx.exports.png_push(this.handle, delay, this.indexed ? 1 : 0)) < 0) throw new Error("addFrame failed");
+    this.frames++;
+  }
+
+  /** Encodes and returns the file (Uint8Array). The writer is freed. */
+  finish() {
+    this.#live();
+    const n = this.fx.call(() => this.fx.exports.gif_finish(this.handle));
+    this.handle = -1;
+    if (n < 0) throw new Error("finish failed");
+    return this.fx.view(this.fx.exports.output_ptr(), n).slice();
+  }
+
+  /** Drops the writer without finishing. */
+  free() {
+    if (this.handle >= 0 && this.generation === this.fx.generation) this.fx.exports.gif_free(this.handle);
+    this.handle = -1;
+  }
+}
+
+/** Reads a GIF, PNG or APNG frame by frame. */
+export class ImageReader {
+  constructor(fx, handle) {
+    this.fx = fx;
+    this.handle = handle;
+    this.generation = fx.generation;
+    const n = fx.call(() => fx.exports.decode_info(handle));
+    const out = fx.view(fx.exports.output_ptr(), n).slice();
+    const v = new DataView(out.buffer);
+    const u = (i) => v.getUint32(i * 4, true);
+    this.format = u(0) === 1 ? "gif" : "png";
+    this.width = u(1);
+    this.height = u(2);
+    this.frameCount = u(3);
+    this.repeat = v.getInt32(16, true);
+    this.comments = [];
+    let o = 24;
+    for (let k = 0; k < u(5); k++) {
+      const len = v.getUint32(o, true);
+      this.comments.push(new TextDecoder().decode(out.subarray(o + 4, o + 4 + len)));
+      o += 4 + len;
+    }
+  }
+
+  #live() {
+    if (this.handle < 0) throw new Error("this image reader is closed");
+    if (this.generation !== this.fx.generation) throw new Error("the imagefx module was reloaded; this reader is gone");
+  }
+
+  #meta(n) {
+    const out = this.fx.view(this.fx.exports.output_ptr(), n).slice();
+    const v = new DataView(out.buffer);
+    const u = (i) => v.getUint32(i * 4, true);
+    const t = u(8);
+    return {
+      frame: { index: u(0), x: u(1), y: u(2), width: u(3), height: u(4), delay: u(5), dispose: u(6), blend: u(7), transparentIndex: t === 0xffffffff ? -1 : t },
+      rest: out.subarray(36),
+    };
+  }
+
+  /** The next frame composited (`rgba`: the whole picture), or null at the end. */
+  next() {
+    this.#live();
+    const r = this.fx.call(() => this.fx.exports.decode_next(this.handle));
+    if (r === -2) return null;
+    if (r < 0) throw new Error("decode failed");
+    const { frame } = this.#meta(36);
+    const ptr = this.fx.exports.decode_canvas(this.handle);
+    frame.rgba = new Uint8ClampedArray(this.fx.view(ptr, this.width * this.height * 4).slice().buffer);
+    return frame;
+  }
+
+  /** GIF only: the next frame as the file has it (`indices`, `palette` RGB), or null. */
+  nextRaw() {
+    this.#live();
+    const r = this.fx.call(() => this.fx.exports.decode_raw(this.handle));
+    if (r === -2) return null;
+    if (r === -3) throw new Error("raw frames are for GIF files");
+    if (r < 0) throw new Error("decode failed");
+    const len = this.fx.exports.output_len();
+    const { frame, rest } = this.#meta(len);
+    const colors = new DataView(rest.buffer, rest.byteOffset, 4).getUint32(0, true);
+    frame.palette = rest.slice(4, 4 + colors * 3);
+    frame.indices = rest.slice(4 + colors * 3);
+    return frame;
+  }
+
+  /** Back to the first frame. */
+  rewind() {
+    this.#live();
+    this.fx.call(() => this.fx.exports.decode_rewind(this.handle));
+  }
+
   free() {
     if (this.handle >= 0 && this.generation === this.fx.generation) this.fx.exports.gif_free(this.handle);
     this.handle = -1;

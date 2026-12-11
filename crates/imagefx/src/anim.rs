@@ -1,9 +1,9 @@
 //! RGBA frames to an animated GIF: palette, remapping and encoding in one
 //! streaming object.
 
+use crate::codec::{GifEncoder, GifOptions};
 use crate::color::Srgb;
 use crate::dither::Dither;
-use crate::gif::{GifEncoder, GifOptions};
 use crate::histogram::Histogram;
 use crate::palette::Palette;
 use crate::quantize::{QuantizeOptions, quantize};

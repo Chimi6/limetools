@@ -5,6 +5,24 @@ Update this file in the same commit as the change it describes.
 
 ## Now
 
+- 2026-12-10: **imagefx 0.2.0**: PNG and APNG writing, GIF, PNG and APNG
+  reading, our own DEFLATE both ways; for Pixel Studio's animation import
+  and export (off UPNG.js, gifenc, gifuct-js).
+  - The codecs (`gif`, `lzw`, `gifdec`, `png`, `pngdec`, `deflate`,
+    `inflate`, `decode`) are TEMPORARY(sublime), reached only through
+    `imagefx::codec`: Sublime will own GIF and APNG (owner's decision,
+    2026-12-10) and imagefx keeps the editor side. The JavaScript API stays
+    when they move.
+  - Measured (`bench/anim/compare.mjs`, five sprites at 1x and 4x): APNG
+    effort 6 -4.5% bytes and 2.5x faster than UPNG.js, effort 9 -13.7%;
+    sprite sheets -13.8% at 3.2x faster, -30.6% at effort 9; indexed GIF
+    -10.5% and 1.1x gifenc; APNG decode 1.5x UPNG.js, GIF decode 2.9x
+    gifuct-js. Pillow agrees with all 18 of our files and we with all 23
+    of Pillow's and ImageMagick's.
+  - Module 160,374 bytes, 62,703 gzipped, budget 175,000.
+  - Known gaps: effort 9 is ten times slower than effort 6; 16-bit PNG is
+    read rounded and never written; the APNG writer holds every frame.
+
 - 2026-12-10: **pdf 0.2.0**: true redaction and compression without
   rasterising, on a content-stream interpreter (`interp`, `content`,
   `fonts`), with text extraction by position (`text`), redaction

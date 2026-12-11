@@ -1,10 +1,11 @@
 # imagefx
 
-Colour quantisation, dithering and a streaming animated-GIF encoder,
-written from scratch in Rust for LimeKit's GIF tools (Video to GIF, GIF
-Maker), with Pixel Studio's palette-exact GIF export in mind. `no_std`
-(with `alloc`), no dependencies. The WebAssembly module and its loader
-are in `wasm/imagefx`.
+Colour quantisation, dithering, animated GIF and APNG writing and reading,
+and lossless PNG, written from scratch in Rust for LimeKit's GIF tools
+(Video to GIF, GIF Maker) and Pixel Studio's animation import and export.
+`no_std` (with `alloc`); its one dependency is the workspace's own `hash`
+crate (CRC-32 for PNG chunks). The WebAssembly module and its loader are
+in `wasm/imagefx`.
 
 ```rust
 use imagefx::{AnimEncoder, AnimOptions, Dither};
@@ -29,6 +30,30 @@ bytes.extend(gif.finish());
   disposal methods, and only the rectangle that changed per frame.
 - From already-indexed frames too (`GifEncoder`): nothing quantised,
   nothing dithered, the palette written as given.
+- **PNG and APNG** (`PngEncoder`): lossless, every pixel decodes to the
+  exact RGBA given; palette (1 to 8 bits, `tRNS`), grey, RGB (with a
+  `tRNS` key) or RGBA, whichever holds the picture; a caller's palette
+  order, or an exact palette; per-frame delays, the APNG disposal and
+  blend operations chosen per frame, still frames merged; effort 0 to 9.
+- **Read GIF, PNG and APNG** (`Decoder`) as browsers show them, frame by
+  frame, robust to broken files; GIF frames also raw (indices, palette,
+  rectangle), for editors that keep the file's palette.
+
+### Who owns what: Sublime and imagefx
+
+File formats belong to **Sublime**, the owner's converter
+(github.com/Chimi6/Sublime), as PDF does for the pdf module: Sublime
+converts still images (it writes PNG today) and will own animated GIF and
+APNG decoding and encoding (frames, timing, disposal, palettes) behind its
+`images` feature ("GIF comes back as animation" is on its list). imagefx
+keeps the editor side: quantising, dithering, palette-exact frames for
+Pixel Studio, frame tools. Until Sublime ships those codecs, imagefx has
+its own, written for 0.2.0, and they are **TEMPORARY(sublime)**: `gif`,
+`lzw`, `gifdec`, `png`, `pngdec`, `deflate`, `inflate` and `decode` are
+reached only through `codec`, the seam where Sublime's codecs will plug
+in. The WebAssembly exports and `imagefx.js` (`createIndexedGif`,
+`createApng`, `encodePng`, `decode` with raw frames) stay the same when
+they do.
 
 ## How
 
@@ -115,6 +140,56 @@ with `opt-level = "s"`: 3 and `+simd128` were measured and gave nothing
 (the hot loops are table reads and the serial error diffusion; 575 to 610
 ms either way for the smoke test's 75 frames) for 2 to 4 KB more.
 
+**DEFLATE** (`deflate`, `inflate`; TEMPORARY(sublime)). The PNG writer
+needs a compressor that does well on filtered pixel art (long runs,
+repeats a row or a frame apart, few byte values). limetools had none of its
+own (the pdf module borrows Sublime's, which is `std`-only and has one
+level), so this one is written for that data, with effort levels: stored
+(0); greedy hash-chain matching (1 to 3); lazy matching (4 to 6, the
+default 6); and optimal parsing (7 to 9), Zopfli's method re-derived: every
+match length at every position found once, a shortest path through the
+bytes priced by the block's Huffman statistics, re-estimated and searched
+again (4, 4 or 8 passes). Huffman code lengths are limited to 15 bits by
+package-merge, which is optimal. Blocks are chosen by cost: symbols are cut
+into pieces of 2048 and a piece joins the block before it when one block
+of both is cheaper than two, each block written stored, fixed or dynamic,
+whichever is smallest. The inflater checks every code table, length and
+distance, never writes past the caller's limit, and refills its bit
+buffer eight bytes at a time.
+
+**PNG writer** (`png`). The form is the smallest that holds the picture
+exactly (see "What it does"). Translucent palette entries go first so
+`tRNS` stops early; a preferred palette order (Pixel Studio passes its
+own) keeps the file's palette in the artist's order. Indexed and sub-byte
+rows are not filtered (libpng's advice, confirmed on sprites); other rows
+get the best of a per-row minimum-sum-of-absolute-values choice and the
+five fixed filters, measured by compressing. Same RGBA in, same bytes
+out.
+
+**APNG.** The writer keeps what the viewer sees and, for every frame,
+tries the previous frame's three disposals (leave, clear, restore) with
+this frame's two blends (replace, or draw over with unchanged pixels
+transparent, when every changed pixel is opaque), each giving the
+rectangle of pixels that differ; it writes the smallest (by compressed
+size at effort 7 and up, by area below). A frame that changes nothing
+lengthens the previous frame. An opaque animation with more than 256
+colours gets an unused colour as its `tRNS` key so frames can still be
+drawn over. UPNG.js tries two of these (leave or clear, then blend if it
+looks safe) and decides by area.
+
+**Readers** (`gifdec`, `pngdec`, `decode`). The file is walked once to
+find frames (nothing decompressed), then frames are decoded one at a time
+onto a canvas, as browsers composite them: GIF disposal 2 clears to
+transparent (not the background colour), 3 restores; APNG "over" is
+non-premultiplied source-over; an APNG default image without its own
+`fcTL` is not a frame; an APNG that breaks the rules (frames outside the
+image, sequence numbers out of order) shows its default image, as browsers
+do. Truncated files keep the frames and rows they have; a damaged critical
+chunk ends the file; sizes are checked against a pixel limit before
+anything is allocated; the GIF LZW decoder stops at the first impossible
+code instead of guessing. Every PNG colour type and depth, Adam7, 16-bit
+samples (rounded to 8).
+
 ## Results
 
 480x270, 75 frames at 15 fps (a 5-second clip), the same RGBA frames given
@@ -184,7 +259,48 @@ test sources (a zoom where every pixel changes every frame, and synthetic
 graphics). gifski and gifsicle were not installed on the measuring
 machine; the script runs them when they are.
 
-## Limits (0.1.0)
+### PNG, APNG and GIF for pixel art (0.2.0)
+
+Pixel Studio-like sprites (`bench/anim/compare.mjs`): five animations from
+a 16x16 icon to a 128x96 scene with 24 frames, 4 to 32 colours,
+transparent backgrounds, colour cycling, a translucent shadow, at 1x and
+4x; sprite sheets of all their frames. The libraries are what Pixel Studio
+used before (UPNG.js 2.1 with pako 1.0, gifenc 1.0.3, gifuct-js 2.1.2), as
+it called them. imagefx as WebAssembly, everything under node 26 on one
+desktop core; median times of many runs. Every output is decoded back and
+compared pixel for pixel before it counts.
+
+| task | imagefx | against | bytes, all sprites | time, all sprites |
+|---|---|---|--:|--:|
+| APNG encode | effort 6 | UPNG.js | 45,832 vs 48,006 (-4.5%) | 65 vs 159 ms (2.5x faster) |
+| APNG encode | effort 9 | UPNG.js | 41,430 vs 48,006 (-13.7%) | 1,814 vs 159 ms |
+| sheet PNG encode | effort 6 | UPNG.js | 49,424 vs 57,328 (-13.8%) | 52 vs 165 ms (3.2x faster) |
+| sheet PNG encode | effort 9 | UPNG.js | 39,778 vs 57,328 (-30.6%) | 2,098 vs 165 ms |
+| GIF encode (indexed) | | gifenc | 58,838 vs 65,757 (-10.5%) | 2.5 vs 2.6 ms (1.1x) |
+| APNG decode | | UPNG.js | | 31 vs 47 ms (1.5x faster) |
+| GIF decode | | gifuct-js | | 1.7 vs 4.8 ms (2.9x faster) |
+
+Effort 6 is both smaller and faster than UPNG.js on every sprite; effort 9
+buys another 10 to 25% for ten times the time, which on a real sprite is
+milliseconds (a 32x32, 8-frame walk: 1.9 ms). GIF encoding is faster on
+the larger sprites and a few microseconds slower on the tiniest (16x16,
+the fixed cost of a call into the module); its files are 10 to 35%
+smaller (only changed rectangles, transparent runs). The GIF writer was
+sped up for 0.2.0 by a row-wise diff pass, a reused frame buffer and an
+LZW table sized to the alphabet (it was 2 MB for every GIF; 32 KB for
+4-bit pixel art).
+
+Agreement with other decoders: `bench/anim/oracle.mjs` writes 18 PNGs,
+APNGs and GIFs (sprites, a translucent shadow, a photo, a translucent
+picture, efforts 1, 6, 9) and `bench/anim/oracle.py` decodes them with
+Pillow: all 18 agree pixel for pixel. The other way, `foreign.py` writes 23
+files with Pillow and ImageMagick (APNG disposal and blend combinations,
+a hidden default image, GIF disposal 1 to 3, interlaced GIF and PNG,
+1-bit to 16-bit, grey, palette) and `foreign.mjs` decodes them with
+imagefx: all 23 agree with Pillow (three Pillow departures from the
+specifications are avoided there and noted in the script).
+
+## Limits
 
 - One-bit transparency (alpha below 128 is transparent), as GIF has. An
   RGBA (PNG-8 with alpha) quantiser is for a later version.
@@ -194,6 +310,11 @@ machine; the script runs them when they are.
   the first frame if none were: a clip whose colours change completely
   wants every frame observed (or per-frame palettes).
 - No lossy LZW (gifsicle's `--lossy`) yet.
+- PNG: 16-bit samples are read rounded to 8 bits and never written; no
+  colour management (`gAMA`, `iCCP` are ignored, as in most browsers'
+  defaults for untagged sprites); no Adam7 output.
+- The APNG writer holds every frame until `finish` (the frame count and
+  colour type come first in the file).
 
 ## Testing
 
@@ -204,6 +325,27 @@ cargo run --release -p limetools-imagefx --features testkit --example gifbench -
 cargo run --release -p limetools-imagefx --features testkit --example gifbench -- metrics clip.rgba 480 270 15 out.gif
 cargo run --release -p limetools-imagefx --features testkit --example gifdecode -- out.gif
 node bench/gif/compare.mjs --video name=clip.mp4 --gifenc path/to/gifenc.esm.js
+```
+
+`tests/anim.rs`: PNG round trips in every form and effort, palette order
+(preferred and exact), APNG round trips by timeline (translucent pixels,
+every effort, optimised or not, true colour), still frames merging, the
+APNG specification's disposal and blend behaviours on hand-made files
+(including "previous" on the first frame and the hidden default image),
+invalid animations falling back to the default image, every PNG colour
+type, bit depth and interlacing against an independent expectation, GIF
+features (interlacing, local palettes, disposal 3, transparency, loop
+count, comments, raw frames), agreement with the test kit's GIF decoder,
+and hostile input: every truncation, thousands of random byte changes,
+random bytes behind real signatures, absurd sizes; nothing may panic.
+
+```
+node bench/anim/compare.mjs --node-modules path/to/node_modules   # upng-js, pako, gifenc, gifuct-js
+node bench/anim/oracle.mjs out && python3 -I bench/anim/oracle.py out
+python3 -I bench/anim/foreign.py out2 && node bench/anim/foreign.mjs out2
+node bench/anim/efforts.mjs                                         # every PNG effort on one sheet
+cargo run --release -p limetools-imagefx --example deflatetune -- sheet.rgba 2560 1920
+cargo run --release -p limetools-imagefx --example gifspeed
 ```
 
 `tests/gif.rs` encodes, decodes with the test kit's decoder (which
@@ -229,7 +371,19 @@ their code is used:
   LimeKit's Video to GIF engine).
 - **gifenc** (Matt DesLauriers; MIT): a small, fast JavaScript encoder; its
   RGB565 colour cache and hashed LZW are what the cache and trie here
-  improve on.
+  improve on. **giflib** and **gifuct-js** (Matt Way; MIT): GIF decoding,
+  and how decoders treat broken files.
+- **UPNG.js** (Photopea; MIT) and **apngasm** (Max Stepin; zlib): APNG
+  frame-difference choices (UPNG's leave-or-clear and blend test is what
+  the six-way choice here extends). The **APNG specification** (Mozilla)
+  and **libpng's APNG patch**: compositing, the default image, sequence
+  rules. The **PNG specification** (W3C, third edition), **PngSuite**
+  (Willem van Schaik) for the cases.
+- **zlib** (Gailly and Adler), **Zopfli** (Alakuijala and Vandevenne,
+  Google; Apache-2.0) and **pako**: DEFLATE; lazy matching from zlib,
+  the iterated shortest-path parse from Zopfli. L. Larmore and D.
+  Hirschberg, "A fast algorithm for optimal length-limited Huffman codes"
+  (1990), for package-merge.
 - **NeuQuant** (Anthony Dekker, 1994) and octree quantisation (Gervautz and
   Purgathofer, 1988): studied, not used; k-means after a variance split
   measured better here.
@@ -242,4 +396,4 @@ their code is used:
   for image processing" (Oklab, 2020); Bill Atkinson's dither (Apple,
   1984).
 - The GIF89a specification (CompuServe, 1990) and the NETSCAPE2.0 looping
-  extension, for the format.
+  extension, for the format; RFC 1950 and 1951 for zlib and DEFLATE.
