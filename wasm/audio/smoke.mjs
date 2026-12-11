@@ -1,6 +1,6 @@
 // Proves the module in the browser's execution model under node: loads it,
-// stretches, pitch-shifts, resamples, measures, normalises, fades and
-// peaks synthetic audio through audio.js, and checks the results, the
+// stretches, pitch-shifts, resamples, measures, normalises, fades, peaks,
+// finds silences in and denoises synthetic audio through audio.js, and checks the results, the
 // streaming and interleaved paths, and the errors.
 // Run from the repository root after building for wasm32.
 import { readFileSync } from "node:fs";
@@ -116,6 +116,50 @@ for (const method of ["wsola", "vocoder"]) {
   check(fixed.length === 200, "fixed bins");
 }
 
+// Silence detection: tone, 1 s of near-silence, tone; a short gap is ignored.
+{
+  const t = sine(300, 0.5, 0.5);
+  const quiet = (secs) => Float32Array.from({ length: Math.round(secs * rate) }, (_, i) => 0.0005 * Math.sin(i));
+  const parts = [t, quiet(1), t, quiet(0.2), t];
+  const x = new Float32Array(parts.reduce((n, p) => n + p.length, 0));
+  parts.reduce((at, p) => (x.set(p, at), at + p.length), 0);
+  const spans = audio.silences([x, x], rate, { threshold: -40, minLength: 0.5, padding: 0.1 });
+  check(spans.length === 1, `silences ${JSON.stringify(spans)}`);
+  const [a, b] = spans[0] ?? [0, 0];
+  check(Math.abs(a / rate - 0.6) < 0.015 && Math.abs(b / rate - 1.4) < 0.015, `silence span ${a / rate}-${b / rate}`);
+  const lv = audio.levels([x], rate);
+  check(lv.length === Math.ceil(x.length / 441) && lv[10] > -10 && lv[80] < -60, "levels");
+  const again = audio.findSilences(lv, { hop: 441, frames: x.length, threshold: -40, minLength: 0.1 * rate });
+  check(again.length === 2, `short gaps found with a shorter minimum: ${again.length}`);
+}
+
+// Denoise: a tone in noise, profile from noise alone; SNR improves, length kept.
+{
+  let s = 12345;
+  const rnd = () => ((s = (s * 1103515245 + 12345) >>> 0) / 2 ** 32 - 0.5);
+  const n = rate * 2;
+  const clean = sine(1000, 0.3, 2);
+  const noisy = Float32Array.from(clean, (v) => v + 0.1 * rnd());
+  const profile = Float32Array.from({ length: rate / 2 }, () => 0.1 * rnd());
+  const [y] = audio.denoise([noisy], rate, { noise: [profile], reduction: 24 });
+  check(y.length === n, `denoised length ${y.length}`);
+  const snr = (z) => {
+    let p = 0, e = 0;
+    for (let i = 4096; i < n - 4096; i++) { p += clean[i] ** 2; e += (z[i] - clean[i]) ** 2; }
+    return 10 * Math.log10(p / e);
+  };
+  check(snr(y) > snr(noisy) + 10, `denoise SNR ${snr(noisy).toFixed(1)} -> ${snr(y).toFixed(1)}`);
+  // A [start, end) range of the input as the profile works too.
+  const withHead = new Float32Array(n + rate / 2);
+  withHead.set(profile);
+  withHead.set(noisy, rate / 2);
+  const [z] = audio.denoise([withHead], rate, { noise: [0, rate / 2], reduction: 24 });
+  check(snr(z.subarray(rate / 2)) > snr(noisy) + 10, "denoise with a range profile");
+  let refused = false;
+  try { audio.denoise([noisy], rate, {}); } catch { refused = true; }
+  check(refused, "denoise needs a profile");
+}
+
 // Errors are exceptions with a message, and the module keeps working.
 for (const bad of [{ speed: 5 }, { speed: 0 }, { pitch: 9 }, { method: "magic" }]) {
   let msg = "";
@@ -146,6 +190,9 @@ for (const bad of [{ speed: 5 }, { speed: 0 }, { pitch: 9 }, { method: "magic" }
   const t0 = performance.now();
   audio.normalize([l, l], rate, { target: -14 });
   console.log(`normalize: 3 min stereo in ${(performance.now() - t0).toFixed(0)} ms`);
+  const t1 = performance.now();
+  audio.denoise([l, l], rate, { noise: [0, rate], reduction: 18 });
+  console.log(`denoise: 3 min stereo in ${(performance.now() - t1).toFixed(0)} ms`);
 }
 
 if (failures.length) {

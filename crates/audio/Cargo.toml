@@ -1,7 +1,7 @@
 [package]
 name = "limetools-audio"
-version = "0.1.0"
-description = "Audio DSP written from scratch: pitch-preserving time-stretch, pitch shift, resampling, EBU R128 loudness and true peak, normalisation with a true-peak limiter, gain, fades and waveform peaks"
+version = "0.2.0"
+description = "Audio DSP written from scratch: pitch-preserving time-stretch, pitch shift, resampling, EBU R128 loudness and true peak, normalisation with a true-peak limiter, gain, fades, waveform peaks, silence detection and spectral-gate noise reduction"
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true

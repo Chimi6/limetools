@@ -7,6 +7,29 @@ cut from. Every change a user can see adds a line under Unreleased.
 
 ## [Unreleased]
 
+## [audio 0.2.0] - 2026-12-10
+
+Silence detection and noise reduction, written from scratch, for
+LimeKit's Silence Remover and Noise Reduction tools. The module is
+166 KB (63 KB gzipped), was 147 KB; budget 175,000.
+
+### Added
+
+- `levels` / `levelMeter`: a level envelope (dBFS RMS of the loudest
+  channel per window, 10 ms by default), streaming.
+- `findSilences` / `silences`: silent spans from the envelope: threshold,
+  minimum length, padding next to sound; leading and trailing silence
+  unpadded at the file's ends.
+- `denoise` / `denoiser`: spectral-gate noise reduction from a noise
+  profile (a range of the input or separate audio): per-bin thresholds
+  from the profile's mean and spread, a soft knee, gains smoothed across
+  neighbouring bins, a 60 ms release, channels linked; exact length and
+  transparent at 0 dB. A tone in white noise at 13 dB SNR comes out at
+  23 dB (12 dB reduction) or 28 dB (24 dB); three minutes of stereo in
+  about 1.5 s.
+- `Processor.run(…, { profile: true })` (flag 8 in the C ABI) feeds a
+  denoiser's profile.
+
 ## [pdf 0.2.1] - 2026-12-10
 
 A core build for the tools that do not read page content, so LimeKit's

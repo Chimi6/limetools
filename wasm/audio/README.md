@@ -2,11 +2,12 @@
 
 `audio.wasm` changes the speed and pitch of recordings, converts sample
 rates, measures loudness (EBU R128 / ITU-R BS.1770-4, true peak) and
-normalises it under a true-peak ceiling, applies gain and fades and draws
-waveform peaks, inside the visitor's browser. Audio never leaves the
+normalises it under a true-peak ceiling, applies gain and fades, draws
+waveform peaks, finds silences and reduces steady background noise, inside
+the visitor's browser. Audio never leaves the
 machine. It has no dependencies and no JavaScript beyond `audio.js`, the
-one small file that moves samples in and out. It is 147 KB (56 KB gzipped,
-48 KB brotli), and stretches three minutes of stereo to 1.5× in about 0.1 s.
+one small file that moves samples in and out. It is 166 KB (63 KB gzipped),
+and stretches three minutes of stereo to 1.5× in about 0.1 s.
 
 It works on decoded samples: let the browser decode the file
 (`decodeAudioData`), give the channels to the module, and encode the result
@@ -69,6 +70,23 @@ a name says frames.
 - **`fade(channels, sampleRate, { fadeIn, fadeOut, shape, gainDb })`**:
   `shape` `"linear"`, `"equalPower"`, `"sCurve"`, `"exponential"` or
   `"logarithmic"`.
+- **`levels(channels, sampleRate, { hop })`**: a level envelope,
+  `Float32Array` of dBFS RMS of the loudest channel per `hop` frames
+  (default 10 ms; digital silence reads -150).
+- **`findSilences(levels, { hop, frames, threshold = -40, minLength,
+  padding })`**: `[[start, end), …]` in frames: runs of the envelope
+  quieter than `threshold` dBFS lasting at least `minLength` frames,
+  shrunk by `padding` frames on each side next to sound (silence at the
+  very start or end is not padded there). Cheap: measure `levels` once and
+  search again as settings change.
+- **`silences(channels, sampleRate, { threshold, minLength = 0.5, padding
+  = 0.1 })`**: both in one call, times in seconds.
+- **`denoise(channels, sampleRate, { noise, reduction = 18, sensitivity =
+  1.5 })`**: spectral-gate noise reduction. `noise` is the noise profile:
+  `[start, end]` frames of `channels` that hold only noise, or channels of
+  noise-only audio. `reduction` (dB, 0 to 60) is how far noise is turned
+  down; `sensitivity` (0 to 4) is how many deviations above the noise's
+  level a sound must be to be kept (lower keeps more). Same length out.
 - **`peaks(channels, { bins })`**: exactly `bins` [min, max] pairs per
   channel; **`peaks(channels, { binSize = 256 })`**: a pyramid,
   `[{ binSize, channels: [Float32Array [min, max, …]] }, …]`, each level
@@ -82,8 +100,9 @@ All take an `onProgress(fraction)` where it makes sense, and throw a
 `audio.resampler({ channels, from, to, quality })`,
 `audio.limiter({ channels, sampleRate, gainDb, ceiling, releaseMs,
 lookaheadMs })`, `audio.fader({ channels, frames, fadeIn, fadeOut, shape,
-gainDb })` (fades in frames), `audio.meter({ channels, sampleRate })` and
-`audio.peakBuilder({ channels, binSize })` return a processor:
+gainDb })` (fades in frames), `audio.meter({ channels, sampleRate })`, `audio.levelMeter({ channels,
+hop })`, `audio.denoiser({ channels, sampleRate, reduction, sensitivity })`
+and `audio.peakBuilder({ channels, binSize })` return a processor:
 
 - `p.push(chunk, { interleaved, final })`: copies a chunk in (planar, or one
   interleaved `Float32Array` with `interleaved: true`), returns a copy of
@@ -94,7 +113,10 @@ gainDb })` (fades in frames), `audio.meter({ channels, sampleRate })` and
   offset)` writes there), `run` processes them and returns views of the
   output. Views are valid until the next call into the module.
 - `p.flush()`: ends the stream, returns what was still held.
-- `p.result()` (meter and peak builder): the measurement or the pyramid.
+- `p.result()` (meter, level meter and peak builder): the measurement,
+  the envelope or the pyramid.
+- `p.profile(chunk)` (denoiser): noise-only audio for the profile, before
+  the first `push`.
 - `p.free()`: releases the processor's memory.
 
 A call that traps (out of memory) throws; the engine makes a fresh instance
@@ -103,8 +125,9 @@ made before are gone.
 
 ## Size and speed
 
-`audio.wasm` 0.1.0: 147,268 bytes, 55,977 gzipped, 47,521 brotli.
-`scripts/check-wasm.sh` holds it to `size-budget` (160,000) in CI. Built
+`audio.wasm` 0.2.0: 165,827 bytes, 62,686 gzipped (0.1.0: 147,268 and
+55,977). `scripts/check-wasm.sh` holds it to `size-budget` (175,000) in
+CI. Denoising three minutes of stereo takes about 1.5 s in node. Built
 with SIMD128 (`rustflags`: every current browser has it: Chrome 91,
 Firefox 89, Safari 16.4) and `opt-level = 3` (workspace `Cargo.toml`),
 chosen by measurement. Three minutes of stereo at 44.1 kHz, best of
