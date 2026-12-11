@@ -1,6 +1,6 @@
 [package]
 name = "limetools-barcode-wasm"
-version = "0.2.0"
+version = "0.3.0"
 description = "The barcode module as a dependency-free WebAssembly module"
 edition.workspace = true
 rust-version.workspace = true
@@ -11,10 +11,23 @@ publish = false
 [lib]
 crate-type = ["cdylib", "rlib"]
 
+[features]
+# The decoder's exports (barcode.wasm). The encoder's (`encode`: QR and
+# 1D, or `encode-qr` alone) are built without the decoder by build.sh as
+# barcode-encode.wasm and barcode-qr.wasm; with `decode` they make one
+# module that does both.
+default = ["decode"]
+decode = []
+encode = ["encode-qr", "encode-linear"]
+encode-qr = ["barcode/encode"]
+encode-linear = ["barcode/encode"]
+
 [dependencies]
-barcode = { package = "limetools-barcode", path = "../../crates/barcode" }
+barcode = { package = "limetools-barcode", path = "../../crates/barcode", default-features = false }
 
 [lints.rust]
-# The export layer is the one place with `unsafe`: turning the host's
-# pointer and length into a slice. Each block says why it holds.
+# The export layer is the one place with `unsafe`: `#[unsafe(no_mangle)]`
+# on the exports, `Sync` for the encoder's one-thread state, and the
+# encoder-only build's allocator (src/heap.rs). Each block says why it
+# holds.
 unsafe_code = "allow"

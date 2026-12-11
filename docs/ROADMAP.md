@@ -48,6 +48,15 @@ matters to a browser tool: speed, size, robustness.
   and models made of the same operators (2.4 to 3x faster than
   onnxruntime-web, 174 KB).
 
+- **barcode 0.3.0**: the encoder: QR (exact segmentation, every version
+  and level, module kinds for styling) and the eight 1D formats, as
+  encoder-only builds (`barcode-encode-qr.wasm`, `barcode-encode-1d.wasm`)
+  so generator pages never load the decoder. For LimeKit's QR Generator,
+  Bulk QR and Barcode Generator (off qr-code-styling). Next for it: a
+  smaller QR build (panic-free hot paths would drop Rust's formatting
+  code, about 5 KB), structured-append splitting, Micro QR writing with
+  Micro QR reading.
+
 ## Next
 
 0. **matte 0.2**: a WebGPU backend (WGSL, one dispatch per layer, fp16
@@ -58,11 +67,7 @@ matters to a browser tool: speed, size, robustness.
    and a sub-finder (rMQR), their own format information and tables; the
    QR reader's Reed-Solomon, data parsing and sampling carry over. Then
    QR Model 1 if real photos still carry it.
-2. **barcode encoder** (a later `barcode` release): writing the same 1D
-   formats and QR to SVG paths and RGBA, with check digits, GS1-128
-   with FNC1, and quiet zones. The test kit's encoder is the start; the
-   module must emit print-exact module widths.
-3. **more barcode decoder work**: EAN-2/EAN-5 add-ons; Code 93; GS1 DataBar;
+2. **more barcode decoder work**: EAN-2/EAN-5 add-ons; Code 93; GS1 DataBar;
    Code 39 Full ASCII and its optional check character as options; ITF-14
    bearer bars; a deblurring pass for codes past σ ≈ 0.6 module of blur (the
    present limit, see the crate README); a SIMD build if the locator becomes

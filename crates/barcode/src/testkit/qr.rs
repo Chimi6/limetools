@@ -1,10 +1,9 @@
-//! A QR encoder for the tests: every version, level, mode and mask, with
-//! ECI, FNC1 and structured append. Written from ISO/IEC 18004 alongside
-//! the decoder, sharing only the layout tables (`qr::symbol`), and checked
-//! against zxing-cpp at test time (`bench/compare.py`).
+//! The QR encoder for the tests: the module's own (`crate::encode::qr`),
+//! with owned segments and a plain boolean matrix, plus scene drawing and
+//! damage. The encoder is checked against zxing-cpp at test time
+//! (`bench/encode.py`) as well as against this crate's decoder.
 
-use crate::qr::data::{ALNUM, Dialect};
-use crate::qr::gf;
+use crate::encode::qr::{self as enc, QrOptions};
 use crate::qr::symbol::{self, Ec};
 use std::vec::Vec;
 
@@ -40,102 +39,6 @@ impl Symbol {
     }
 }
 
-struct BitBuf {
-    bytes: Vec<u8>,
-    len: usize,
-}
-
-impl BitBuf {
-    fn push(&mut self, v: u32, n: usize) {
-        for i in (0..n).rev() {
-            if self.len % 8 == 0 {
-                self.bytes.push(0);
-            }
-            if (v >> i) & 1 == 1 {
-                *self.bytes.last_mut().unwrap() |= 0x80 >> (self.len % 8);
-            }
-            self.len += 1;
-        }
-    }
-}
-
-fn stream(segments: &[Segment], version: usize) -> Option<BitBuf> {
-    let d = Dialect::qr(version);
-    let mut b = BitBuf {
-        bytes: Vec::new(),
-        len: 0,
-    };
-    for s in segments {
-        match s {
-            Segment::Numeric(digits) => {
-                b.push(1, 4);
-                if digits.len() >= 1 << d.count_bits[0] {
-                    return None;
-                }
-                b.push(digits.len() as u32, d.count_bits[0]);
-                for chunk in digits.chunks(3) {
-                    let v = chunk.iter().fold(0u32, |v, &c| v * 10 + (c - b'0') as u32);
-                    b.push(v, [4, 7, 10][chunk.len() - 1]);
-                }
-            }
-            Segment::Alnum(text) => {
-                b.push(2, 4);
-                if text.len() >= 1 << d.count_bits[1] {
-                    return None;
-                }
-                b.push(text.len() as u32, d.count_bits[1]);
-                let idx = |c: u8| ALNUM.iter().position(|&a| a == c).unwrap() as u32;
-                for pair in text.chunks(2) {
-                    if pair.len() == 2 {
-                        b.push(idx(pair[0]) * 45 + idx(pair[1]), 11);
-                    } else {
-                        b.push(idx(pair[0]), 6);
-                    }
-                }
-            }
-            Segment::Bytes(bytes) => {
-                b.push(4, 4);
-                if bytes.len() >= 1 << d.count_bits[2] {
-                    return None;
-                }
-                b.push(bytes.len() as u32, d.count_bits[2]);
-                for &x in bytes {
-                    b.push(x as u32, 8);
-                }
-            }
-            Segment::Kanji(chars) => {
-                b.push(8, 4);
-                if chars.len() >= 1 << d.count_bits[3] {
-                    return None;
-                }
-                b.push(chars.len() as u32, d.count_bits[3]);
-                for &c in chars {
-                    let v = if c <= 0x9ffc { c - 0x8140 } else { c - 0xc140 } as u32;
-                    b.push((v >> 8) * 0xc0 + (v & 0xff), 13);
-                }
-            }
-            Segment::Eci(v) => {
-                b.push(7, 4);
-                if *v < 128 {
-                    b.push(*v, 8);
-                } else if *v < 16384 {
-                    b.push(0x8000 | v, 16);
-                } else {
-                    b.push(0xc0_0000 | v, 24);
-                }
-            }
-            Segment::Fnc1First => b.push(5, 4),
-            Segment::StructuredAppend(i, n, p) => {
-                b.push(3, 4);
-                b.push(*i as u32, 4);
-                b.push(*n as u32 - 1, 4);
-                b.push(*p as u32, 8);
-            }
-        }
-    }
-    Some(b)
-}
-
 /// Encodes `segments` at level `ec`, in the smallest version from
 /// `min_version` that holds them, with `mask` or the one of least penalty.
 pub fn encode_segments(
@@ -144,194 +47,48 @@ pub fn encode_segments(
     min_version: usize,
     mask: Option<u8>,
 ) -> Option<Symbol> {
-    for version in min_version.max(1)..=40 {
-        let l = symbol::layout(version, ec);
-        let capacity = l.data_codewords() * 8;
-        let Some(mut b) = stream(segments, version) else {
-            continue;
-        };
-        if b.len > capacity {
-            continue;
-        }
-        // Terminator, byte alignment, pad codewords.
-        b.push(0, 4.min(capacity - b.len));
-        b.push(0, (8 - b.len % 8) % 8);
-        let mut pad = 0xec;
-        while b.bytes.len() < l.data_codewords() {
-            b.bytes.push(pad);
-            pad ^= 0xec ^ 0x11;
-        }
-        return Some(place(version, ec, &b.bytes, mask));
-    }
-    None
+    let segs: Vec<enc::Segment> = segments
+        .iter()
+        .map(|s| match s {
+            Segment::Numeric(d) => enc::Segment::Numeric(d),
+            Segment::Alnum(t) => enc::Segment::Alnum(t),
+            Segment::Bytes(b) => enc::Segment::Bytes(b),
+            Segment::Kanji(k) => enc::Segment::Kanji(k),
+            Segment::Eci(v) => enc::Segment::Eci(*v),
+            Segment::Fnc1First => enc::Segment::Fnc1First,
+            &Segment::StructuredAppend(index, total, parity) => enc::Segment::StructuredAppend {
+                index,
+                total,
+                parity,
+            },
+        })
+        .collect();
+    let options = QrOptions {
+        ec,
+        min_version: min_version.clamp(1, 41) as u8,
+        mask,
+        ..QrOptions::default()
+    };
+    let q = enc::encode_qr_segments(&segs, &options).ok()?;
+    Some(Symbol {
+        n: q.size,
+        version: q.version as usize,
+        ec: q.ec,
+        mask: q.mask,
+        modules: q.modules.iter().map(|&m| m & 1 == 1).collect(),
+    })
 }
 
 /// Text as one segment in the most compact single mode.
 pub fn encode_text(text: &[u8], ec: Ec, min_version: usize, mask: Option<u8>) -> Option<Symbol> {
     let seg = if !text.is_empty() && text.iter().all(u8::is_ascii_digit) {
         Segment::Numeric(text.to_vec())
-    } else if !text.is_empty() && text.iter().all(|c| ALNUM.contains(c)) {
+    } else if !text.is_empty() && text.iter().all(|c| crate::qr::data::ALNUM.contains(c)) {
         Segment::Alnum(text.to_vec())
     } else {
         Segment::Bytes(text.to_vec())
     };
     encode_segments(&[seg], ec, min_version, mask)
-}
-
-fn place(version: usize, ec: Ec, data: &[u8], mask: Option<u8>) -> Symbol {
-    let l = symbol::layout(version, ec);
-    // Blocks, their check codewords, and the interleaved sequence.
-    let mut blocks: Vec<Vec<u8>> = Vec::new();
-    let mut at = 0;
-    for b in 0..l.blocks {
-        let len = l.short_data + usize::from(b >= l.short_blocks);
-        let mut block = data[at..at + len].to_vec();
-        at += len;
-        let check = gf::encode(&block, l.ec);
-        block.extend(check);
-        blocks.push(block);
-    }
-    let mut order = Vec::new();
-    symbol::deinterleave(&l, &mut order);
-    let seq: Vec<u8> = order
-        .iter()
-        .map(|&(b, i)| blocks[b as usize][i as usize])
-        .collect();
-
-    let n = symbol::size(version);
-    let mut m = std::vec![false; n * n];
-    let mut map = Vec::new();
-    symbol::function_map(version, &mut map);
-    // Finders (separators stay light).
-    for (r0, c0) in [(0, 0), (0, n - 7), (n - 7, 0)] {
-        for r in 0..7 {
-            for c in 0..7 {
-                let ring = r.min(c).min(6 - r).min(6 - c);
-                m[(r0 + r) * n + c0 + c] = ring != 1;
-            }
-        }
-    }
-    for i in 8..n - 8 {
-        m[6 * n + i] = i % 2 == 0;
-        m[i * n + 6] = i % 2 == 0;
-    }
-    let mut pos = Vec::new();
-    symbol::alignment_positions(version, &mut pos);
-    let last = pos.len().wrapping_sub(1);
-    for (i, &r) in pos.iter().enumerate() {
-        for (j, &c) in pos.iter().enumerate() {
-            if (i == 0 && j == 0) || (i == 0 && j == last) || (i == last && j == 0) {
-                continue;
-            }
-            for dr in 0..5 {
-                for dc in 0..5 {
-                    let ring = dr.min(dc).min(4 - dr).min(4 - dc);
-                    m[(r + dr - 2) * n + c + dc - 2] = ring != 1;
-                }
-            }
-        }
-    }
-    m[(n - 8) * n + 8] = true;
-    if version >= 7 {
-        let bits = symbol::version_bits(version);
-        let (a, b) = symbol::version_positions(n);
-        for i in 0..18 {
-            let bit = (bits >> i) & 1 == 1;
-            m[a[i].0 * n + a[i].1] = bit;
-            m[b[i].0 * n + b[i].1] = bit;
-        }
-    }
-    let mut k = 0;
-    let total_bits = seq.len() * 8;
-    symbol::for_each_data_module(version, &map, |r, c| {
-        if k < total_bits {
-            m[r * n + c] = (seq[k / 8] >> (7 - k % 8)) & 1 == 1;
-        }
-        k += 1;
-    });
-
-    let apply = |mask: u8| {
-        let mut out = m.clone();
-        for r in 0..n {
-            for c in 0..n {
-                if !map[r * n + c] && symbol::mask_bit(mask, r, c) {
-                    out[r * n + c] ^= true;
-                }
-            }
-        }
-        let bits = symbol::format_bits(ec, mask);
-        let (a, b) = symbol::format_positions(n);
-        for i in 0..15 {
-            let bit = (bits >> i) & 1 == 1;
-            out[a[i].0 * n + a[i].1] = bit;
-            out[b[i].0 * n + b[i].1] = bit;
-        }
-        out
-    };
-    let (mask, modules) = match mask {
-        Some(k) => (k, apply(k)),
-        None => (0..8u8)
-            .map(|k| (k, apply(k)))
-            .min_by_key(|(_, out)| penalty(out, n))
-            .unwrap(),
-    };
-    Symbol {
-        n,
-        version,
-        ec,
-        mask,
-        modules,
-    }
-}
-
-/// The standard's mask penalty (7.8.3): runs of five or more, 2x2 blocks,
-/// finder-like 1:1:3:1:1 runs, and the dark share.
-fn penalty(m: &[bool], n: usize) -> u32 {
-    let mut p = 0u32;
-    for pass in 0..2 {
-        for i in 0..n {
-            let get = |j: usize| {
-                if pass == 0 {
-                    m[i * n + j]
-                } else {
-                    m[j * n + i]
-                }
-            };
-            let mut run = 1;
-            for j in 1..=n {
-                if j < n && get(j) == get(j - 1) {
-                    run += 1;
-                } else {
-                    if run >= 5 {
-                        p += run - 2;
-                    }
-                    run = 1;
-                }
-            }
-            for j in 0..n.saturating_sub(10) {
-                let pat = [true, false, true, true, true, false, true];
-                let core = (0..7).all(|k| get(j + 2 + k) == pat[k]);
-                if core
-                    && ((0..2).all(|k| !get(j + k))
-                        && (0..2).all(|k| !get(j + 9 + k) || j + 9 + k >= n))
-                {
-                    p += 40;
-                }
-            }
-        }
-    }
-    for r in 0..n - 1 {
-        for c in 0..n - 1 {
-            let v = m[r * n + c];
-            if m[r * n + c + 1] == v && m[(r + 1) * n + c] == v && m[(r + 1) * n + c + 1] == v {
-                p += 3;
-            }
-        }
-    }
-    let dark = m.iter().filter(|&&d| d).count() as u32;
-    let total = (n * n) as u32;
-    let k = (dark * 20).abs_diff(total * 10) / total;
-    p + k * 10
 }
 
 /// How a QR symbol sits in a scene.

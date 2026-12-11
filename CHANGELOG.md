@@ -7,6 +7,45 @@ cut from. Every change a user can see adds a line under Unreleased.
 
 ## [Unreleased]
 
+## [barcode 0.3.0] - 2026-12-10
+
+The barcode module writes codes too: QR codes and the eight 1D formats it
+reads, from scratch, as two encoder-only WebAssembly builds so a page that
+only generates codes never fetches the decoder. Made for LimeKit's QR
+Generator, Bulk QR and Barcode Generator, replacing qr-code-styling.
+
+### Added
+
+- `barcode::encode::qr`: QR codes, versions 1 to 40, levels L, M, Q, H.
+  Segments chosen by an exact shortest path in whole bits (numeric,
+  alphanumeric, byte, Kanji with a host-given Shift JIS map; ECI), checked
+  against brute force; a version range or a fixed version, a fixed mask or
+  the standard's penalties, `boost_ec`, binary input, explicit segments
+  (FNC1, structured append). Every module carries its kind (finder,
+  separator, timing, alignment, format, version, dark module, data) for
+  renderers.
+- `barcode::encode::linear`: EAN-13, EAN-8, UPC-A, UPC-E (also compressed
+  from a UPC-A), Code 128 in the fewest symbol characters (FNC4,
+  GS1-128), Code 39 (check character, Full ASCII), ITF (GS1 check digit)
+  and Codabar, as widths in modules with guard bars and quiet zones.
+- `barcode-encode-qr.wasm` (24,702 bytes, 11,881 gzipped) and
+  `barcode-encode-1d.wasm` (19,954, 9,061), `no_std`, and their loader
+  `barcode-encode.js` (`BarcodeWriter`: `qr()`, `linear()`, `KINDS`,
+  `LINEAR_FORMATS`). 5 to 18 times faster than qrcode-generator 2.0.4 and
+  Nayuki's generator under node; smaller versions on mixed content.
+- `bench/encode.py` with `examples/encode_set.rs`: 680 symbols (every QR
+  version and level, masks, Kanji and ECI; every 1D format and option)
+  read back by zxing-cpp 3.2.2, all of them. `bench/encode/bench.mjs`: the
+  speed and size comparison.
+
+### Changed
+
+- The test kit's QR encoder is now a wrapper over `barcode::encode::qr`
+  (the QR rate table is unchanged at 91.0%, no wrong result).
+- `barcode.wasm` and `barcode.js` are unchanged (the encoder is a feature
+  the decoder build leaves off; with it compiled in, the decoder came out
+  335 bytes larger). `wasm/barcode/build.sh` makes the three builds.
+
 ## [audio 0.1.0] - 2026-12-10
 
 Audio DSP written from scratch in Rust, as a 147 KB
