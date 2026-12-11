@@ -3,7 +3,8 @@
 Audio DSP for the browser, written from scratch in Rust: pitch-preserving
 time-stretch (0.25× to 4×) and pitch shift, sample-rate conversion,
 ITU-R BS.1770-4 / EBU R128 loudness with true peak, loudness normalisation
-with a true-peak limiter, gain, fades and waveform peaks. Everything
+with a true-peak limiter, gain, fades, waveform peaks, silence detection
+and spectral-gate noise reduction. Everything
 streams (`push` chunks of any size, then `finish`), so an hour-long file
 never has to be held twice. No dependencies; `std` only for float maths.
 The WebAssembly build and its JavaScript API are in `wasm/audio`.
@@ -19,6 +20,8 @@ The WebAssembly build and its JavaScript API are in `wasm/audio`.
 | `loudness` | BS.1770-4 / R128 meter | K-weighting, 10 ms sub-blocks, two-stage gating, Tech 3342 range, 4× true peak |
 | `dynamics` | gain, fades, limiter | look-ahead sliding-minimum limiter on the oversampled true peak |
 | `peaks` | waveform min/max | streaming, mipmap pyramid |
+| `silence` | silent spans | 10 ms RMS envelope of the loudest channel, runs under a threshold, minimum length, padding next to sound |
+| `denoise` | noise reduction | spectral gate: STFT (46 ms Hann, 75 % overlap), per-bin threshold from a noise profile, soft knee, smoothed and held gains, linked channels |
 | `fft` | for the vocoder | Stockham radix-4, split real/imaginary arrays |
 
 ### Time-stretch
@@ -97,6 +100,30 @@ Normalisation is the meter, then `normalisation_gain`, then the limiter:
 a static gain, unlike FFmpeg's single-pass `loudnorm`, which changes the
 dynamics and (in the comparison below) missed a -14 LUFS target by up to
 1.7 LU.
+
+### Silence and noise
+
+`silence` keeps one level a window (10 ms by default): the mean square of
+each channel, the loudest taken, in dBFS. A run of windows under the
+threshold that lasts the minimum length is a silence; it is shrunk by the
+padding on each side that touches sound, so word starts and note tails
+survive, and leading and trailing silence go entirely. The envelope is a
+hundred values a second, so a tool measures once and searches again for
+every slider move.
+
+`denoise` learns, per frequency bin, the mean and spread of the noise
+profile's level (the bin's power averaged with two neighbours each side,
+in dB: on white noise that average spreads about half as much as one bin,
+so noise rarely crosses the threshold). The threshold is mean +
+sensitivity × spread. Each frame of the signal is measured the same way;
+the gain rises from the floor (`-reduction` dB) at the threshold to 1 at
+6 dB above it, is averaged over the same neighbours, released over 60 ms,
+and linked across channels (the most open channel wins). The frames are
+resynthesised with the same window; Hann² at 75 % overlap sums to a
+constant, so with no reduction the output equals the input (tested to
+1e-4). On a two-tone signal in white noise at 13 dB SNR, 12 dB of
+reduction gives 23 dB SNR and 24 dB gives 28 dB; noise alone drops 15 dB
+at a 20 dB setting (`tests/denoise.rs`).
 
 ### Resampler
 
@@ -186,7 +213,7 @@ Every test signal (`tests/resample.rs`) from 1 % to 90 % of the lower
 Nyquist resamples with more than 100 dB SNR, and tones between the new and
 old Nyquist leave less than -110 dB.
 
-## Limits (0.1.0)
+## Limits (0.2.0)
 
 - No formant preservation for pitch shift (voices shifted far sound
   chipmunk-like or deep, as with atempo + asetrate).
@@ -194,13 +221,16 @@ old Nyquist leave less than -110 dB.
   vocoder softens them.
 - The meter's channel weights assume Web Audio channel order; 7.1 and
   other layouts weigh every channel 1.0 unless `set_weights` is used.
+- The denoiser is for steady noise (hiss, hum, fans) learnt from a
+  profile; it does not track noise that changes, and strong settings
+  leave some "musical" blips and dull quiet consonants.
 - No dual-mono option for mono loudness (BS.1770 counts mono once, as
   ebur128 does by default).
 
 ## Testing
 
 ```
-cargo test -p limetools-audio            # unit, EBU, resampler, stretch, dynamics
+cargo test -p limetools-audio            # unit, EBU, resampler, stretch, dynamics, silence, denoise
 cargo run --release -p limetools-audio --example speed
 cargo build --profile bench -p limetools-audio --example audiotool
 python3 bench/audio_compare.py stretch [extra.wav ...]   # needs numpy and ffmpeg

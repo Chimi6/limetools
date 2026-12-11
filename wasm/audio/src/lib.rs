@@ -14,13 +14,18 @@
 //! - `fader_new(channels, total_frames, fade_in, fade_out, shape, gain_db)`:
 //!   gain and fades over a stream of known length.
 //! - `peaks_new(channels, bin)`: min/max pyramid.
+//! - `levels_new(channels, hop)`: a level envelope for silence detection
+//!   (dBFS RMS of the loudest channel per `hop` frames).
+//! - `denoise_new(channels, rate, reduction_db, sensitivity)`: the
+//!   spectral-gate denoiser; chunks processed with flag 8 are its noise
+//!   profile (no output), the rest the signal.
 //!
 //! Then, any number of times: `input(h, frames) -> ptr` gives the
 //! processor's input buffer (planar: channel c at ptr + 4·c·frames; or
 //! interleaved, frames × channels, with flag 1), the host writes there,
 //! and `process(h, frames, flags) -> out_frames` runs it (flags: 1 input
 //! interleaved, 2 output interleaved too, 4 this is the end of the stream:
-//! flush). `output(h, c) -> ptr` is channel c's output and
+//! flush, 8 a denoiser's noise profile). `output(h, c) -> ptr` is channel c's output and
 //! `output_interleaved(h)` the interleaved one, valid until the next call.
 //! `destroy(h)` releases the processor.
 //!
@@ -30,7 +35,13 @@
 //! `meter_series(h, kind) -> ptr` / `meter_series_len(h)` (f32 LUFS every
 //! 100 ms; kind 0 momentary, 1 short-term). Peaks after the final
 //! `process`: `peaks_levels(h)`, `peaks_level(h, level, channel) -> ptr`
-//! and `peaks_level_len(h, level)` (min/max pairs).
+//! and `peaks_level_len(h, level)` (min/max pairs). Levels after the final
+//! `process`: `levels_ptr(h)` / `levels_len(h)` (f32 dBFS).
+//!
+//! Silence search, on an envelope the host writes into `scratch(n)`:
+//! `find_silences(n, hop, frames, threshold_db, min_frames, pad_frames)`
+//! returns the number of spans (or -1), and `spans_ptr()` points at them
+//! as f64 pairs [start, end) in frames.
 //!
 //! There is no `unsafe` here: the host reads and writes memory through the
 //! pointers these return, and Rust only ever sees its own `Vec`s. Bad
@@ -38,7 +49,8 @@
 
 use audio::limits::*;
 use audio::{
-    FadeShape, Limiter, Loudness, Meter, Method, Peaks, Quality, Resampler, Stretcher, apply_fades,
+    Denoiser, FadeShape, LevelMeter, Limiter, Loudness, Meter, Method, Peaks, Quality, Resampler,
+    Stretcher, apply_fades, find_silences as find_spans,
 };
 use std::cell::RefCell;
 
@@ -61,6 +73,8 @@ enum Proc {
         gain: f32,
     },
     Peaks(Option<Box<Peaks>>, Vec<Vec<Vec<f32>>>),
+    Levels(Option<Box<LevelMeter>>, Vec<f32>),
+    Denoise(Box<Denoiser>),
 }
 
 struct Slot {
@@ -76,10 +90,17 @@ struct Slot {
 struct State {
     slots: Vec<Option<Slot>>,
     error: &'static str,
+    scratch: Vec<f32>,
+    spans: Vec<f64>,
 }
 
 thread_local! {
-    static STATE: RefCell<State> = const { RefCell::new(State { slots: Vec::new(), error: "" }) };
+    static STATE: RefCell<State> = const { RefCell::new(State {
+        slots: Vec::new(),
+        error: "",
+        scratch: Vec::new(),
+        spans: Vec::new(),
+    }) };
 }
 
 fn fail(msg: &'static str) -> u32 {
@@ -287,6 +308,53 @@ pub extern "C" fn peaks_new(channels: u32, bin: u32) -> u32 {
     )
 }
 
+#[unsafe(no_mangle)]
+pub extern "C" fn levels_new(channels: u32, hop: u32) -> u32 {
+    if !check_channels(channels) {
+        return fail("channels must be 1 to 32");
+    }
+    if hop == 0 || hop > 1 << 24 {
+        return fail("hop must be 1 to 16777216 frames");
+    }
+    add(
+        channels as usize,
+        Proc::Levels(
+            Some(Box::new(LevelMeter::new(channels as usize, hop as usize))),
+            Vec::new(),
+        ),
+    )
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn denoise_new(
+    channels: u32,
+    rate: f64,
+    reduction_db: f64,
+    sensitivity: f64,
+) -> u32 {
+    if !check_channels(channels) {
+        return fail("channels must be 1 to 32");
+    }
+    if !check_rate(rate) {
+        return fail("sample rate must be 1000 to 768000 Hz");
+    }
+    if !(reduction_db.is_finite() && (0.0..=60.0).contains(&reduction_db)) {
+        return fail("reduction must be 0 to 60 dB");
+    }
+    if !(sensitivity.is_finite() && (0.0..=4.0).contains(&sensitivity)) {
+        return fail("sensitivity must be 0 to 4");
+    }
+    add(
+        channels as usize,
+        Proc::Denoise(Box::new(Denoiser::new(
+            channels as usize,
+            rate,
+            reduction_db,
+            sensitivity,
+        ))),
+    )
+}
+
 /// The input buffer of `h` for `frames` frames (grown as needed), or 0.
 #[unsafe(no_mangle)]
 pub extern "C" fn input(h: u32, frames: u32) -> *mut f32 {
@@ -384,6 +452,26 @@ pub extern "C" fn process(h: u32, frames: u32, flags: u32) -> i32 {
                 let mut chans: Vec<&mut [f32]> = out.iter_mut().map(|o| &mut o[..]).collect();
                 apply_fades(&mut chans, *pos, *total, *fade_in, *fade_out, *shape);
                 *pos += n as u64;
+            }
+            Proc::Levels(m, levels) => {
+                if let Some(lm) = m {
+                    lm.push(&views);
+                }
+                if last {
+                    if let Some(lm) = m.take() {
+                        *levels = lm.finish();
+                    }
+                }
+            }
+            Proc::Denoise(d) => {
+                if flags & 8 != 0 {
+                    d.profile(&views);
+                } else {
+                    d.push(&views, out);
+                }
+                if last {
+                    d.finish(out);
+                }
             }
             Proc::Peaks(p, levels) => {
                 if let Some(pk) = p {
@@ -525,6 +613,90 @@ pub extern "C" fn peaks_level_len(h: u32, level: u32) -> u32 {
         }) => l.get(level as usize).map_or(0, |lv| lv[0].len() as u32 / 2),
         _ => 0,
     })
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn levels_len(h: u32) -> u32 {
+    STATE.with_borrow_mut(|s| match slot(&mut s.slots, h) {
+        Some(Slot {
+            proc: Proc::Levels(_, l),
+            ..
+        }) => l.len() as u32,
+        _ => 0,
+    })
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn levels_ptr(h: u32) -> *const f32 {
+    STATE.with_borrow_mut(|s| match slot(&mut s.slots, h) {
+        Some(Slot {
+            proc: Proc::Levels(_, l),
+            ..
+        }) => l.as_ptr(),
+        _ => std::ptr::null(),
+    })
+}
+
+/// A buffer of `n` f32s for the host to write a level envelope into.
+#[unsafe(no_mangle)]
+pub extern "C" fn scratch(n: u32) -> *mut f32 {
+    if n as usize > MAX_FRAMES {
+        fail("at most 4194304 values");
+        return std::ptr::null_mut();
+    }
+    STATE.with_borrow_mut(|s| {
+        if s.scratch.len() < n as usize {
+            s.scratch.resize(n as usize, 0.0);
+        }
+        s.scratch.as_mut_ptr()
+    })
+}
+
+/// Silent spans in the first `n` levels of `scratch`; see the crate's
+/// `silence::find_silences`. Returns the span count, or -1.
+#[unsafe(no_mangle)]
+pub extern "C" fn find_silences(
+    n: u32,
+    hop: u32,
+    frames: f64,
+    threshold_db: f64,
+    min_frames: f64,
+    pad_frames: f64,
+) -> i32 {
+    let ok = |v: f64| (0.0..9.0e15).contains(&v);
+    STATE.with_borrow_mut(|s| {
+        if n as usize > s.scratch.len() {
+            s.error = "more levels than the scratch buffer holds";
+            return -1;
+        }
+        if hop == 0 || !ok(frames) || !ok(min_frames) || !ok(pad_frames) {
+            s.error = "lengths must be non-negative frame counts";
+            return -1;
+        }
+        if !threshold_db.is_finite() {
+            s.error = "threshold must be a number of dB";
+            return -1;
+        }
+        let spans = find_spans(
+            &s.scratch[..n as usize],
+            hop as usize,
+            frames as u64,
+            threshold_db,
+            min_frames as u64,
+            pad_frames as u64,
+        );
+        s.spans.clear();
+        for (a, b) in &spans {
+            s.spans.push(*a as f64);
+            s.spans.push(*b as f64);
+        }
+        spans.len() as i32
+    })
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn spans_ptr() -> *const f64 {
+    STATE.with_borrow(|s| s.spans.as_ptr())
 }
 
 #[unsafe(no_mangle)]

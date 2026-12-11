@@ -9,6 +9,8 @@
 //   const faster = audio.stretch(channels, 44100, { speed: 1.5 });
 //   const louder = audio.normalize(channels, 44100, { target: -14, ceiling: -1 });
 //   const stats  = audio.loudness(channels, 44100); // { integrated, range, truePeak, … }
+//   const gaps   = audio.silences(channels, 44100, { threshold: -40, minLength: 0.5 });
+//   const clean  = audio.denoise(channels, 44100, { noise: [0, 22050], reduction: 18 });
 //
 //   // Or streaming, chunk by chunk, for files too long to hold twice:
 //   const s = audio.stretcher({ channels: 2, sampleRate: 44100, speed: 1.5 });
@@ -100,6 +102,35 @@ export class AudioEngine {
     return p;
   }
 
+  /** A level envelope (dBFS RMS of the loudest channel per `hop` frames): `push` chunks, then `result()` = Float32Array. */
+  levelMeter({ channels, hop }) {
+    const p = this.#make(channels, () => this.exports.levels_new(channels, hop), { ratio: 0 });
+    p.result = () => {
+      const e = this.exports;
+      if (!p.ended) p.flush();
+      const n = e.levels_len(p.handle);
+      return new Float32Array(new Float32Array(e.memory.buffer, e.levels_ptr(p.handle) >>> 0, n));
+    };
+    return p;
+  }
+
+  /**
+   * A spectral-gate denoiser: `profile(chunk)` with noise-only audio first,
+   * then `push` the signal and `flush`. `reduction` is how far noise is
+   * turned down (dB, 0 to 60), `sensitivity` how far above the noise's
+   * spread a sound must be to be kept (0 to 4; lower keeps more).
+   */
+  denoiser({ channels, sampleRate, reduction = 18, sensitivity = 1.5 }) {
+    const p = this.#make(channels, () => this.exports.denoise_new(channels, sampleRate, reduction, sensitivity), { ratio: 1 });
+    p.profile = (chunk) => {
+      const frames = chunk[0].length;
+      const views = p.input(frames);
+      for (let c = 0; c < channels; c++) views[c].set(chunk[c]);
+      p.run(frames, { profile: true });
+    };
+    return p;
+  }
+
   /** Min/max peaks: `push` chunks, then `result()` = levels[l][channel] = Float32Array [min, max, …], bin · 2^l samples a pair. */
   peakBuilder({ channels, binSize = 256 }) {
     const p = this.#make(channels, () => this.exports.peaks_new(channels, binSize), { ratio: 0 });
@@ -170,6 +201,66 @@ export class AudioEngine {
     const frames = channels[0].length;
     const p = this.fader({ channels: channels.length, frames, fadeIn: Math.round(fadeIn * sampleRate), fadeOut: Math.round(fadeOut * sampleRate), shape, gainDb });
     return this.#runAll(p, channels, frames);
+  }
+
+  /** The level envelope of whole channels: dBFS RMS of the loudest channel per `hop` frames (default 10 ms). */
+  levels(channels, sampleRate, { hop = Math.max(1, Math.round(sampleRate / 100)), onProgress } = {}) {
+    const m = this.levelMeter({ channels: channels.length, hop });
+    try {
+      this.#feed(m, channels, onProgress);
+      return m.result();
+    } finally {
+      m.free();
+    }
+  }
+
+  /**
+   * Silent spans in a level envelope (from `levels`): runs quieter than
+   * `threshold` dBFS lasting at least `minLength` frames, shrunk by
+   * `padding` frames on each side next to sound (leading and trailing
+   * silence are not padded at the file's ends). Returns [[start, end), …]
+   * in frames; `frames` is the signal's length.
+   */
+  findSilences(levels, { hop, frames, threshold = -40, minLength = 0, padding = 0 }) {
+    const e = this.exports;
+    const n = levels.length;
+    const ptr = this.#guard(() => e.scratch(n)) >>> 0;
+    if (!ptr && n) throw new RangeError(this.#error());
+    new Float32Array(e.memory.buffer, ptr, n).set(levels);
+    const count = this.#guard(() => e.find_silences(n, hop, frames, threshold, Math.round(minLength), Math.round(padding)));
+    if (count < 0) throw new RangeError(this.#error());
+    const v = new Float64Array(e.memory.buffer, e.spans_ptr() >>> 0, 2 * count);
+    return Array.from({ length: count }, (_, i) => [v[2 * i], v[2 * i + 1]]);
+  }
+
+  /** Silent spans of whole channels, with times in seconds: { threshold (dBFS), minLength, padding }. */
+  silences(channels, sampleRate, { threshold = -40, minLength = 0.5, padding = 0.1 } = {}) {
+    const hop = Math.max(1, Math.round(sampleRate / 100));
+    const levels = this.levels(channels, sampleRate, { hop });
+    return this.findSilences(levels, { hop, frames: channels[0].length, threshold, minLength: minLength * sampleRate, padding: padding * sampleRate });
+  }
+
+  /**
+   * Denoises whole channels. The noise profile is `noise`: [start, end)
+   * frames of `channels`, or channels of noise-only audio. `reduction` dB,
+   * `sensitivity` 0 to 4 (see `denoiser`).
+   */
+  denoise(channels, sampleRate, { noise, reduction = 18, sensitivity = 1.5, onProgress } = {}) {
+    const p = this.denoiser({ channels: channels.length, sampleRate, reduction, sensitivity });
+    const prof = Array.isArray(noise) && typeof noise[0] === "number"
+      ? channels.map((c) => c.subarray(Math.max(0, noise[0]), Math.min(c.length, noise[1])))
+      : noise;
+    if (!prof || !prof[0]?.length) {
+      p.free();
+      throw new RangeError("denoise needs a noise profile");
+    }
+    try {
+      for (let i = 0; i < prof[0].length; i += CHUNK) p.profile(prof.map((c) => c.subarray(i, i + CHUNK)));
+    } catch (error) {
+      p.free();
+      throw error;
+    }
+    return this.#runAll(p, channels, channels[0].length, onProgress);
   }
 
   /** Waveform peaks: `{ bins }` gives one level of exactly that many pairs; `{ binSize }` a pyramid. */
@@ -298,14 +389,14 @@ export class Processor {
   /**
    * Processes the `frames` frames written into `input(frames)`. With
    * `final: true` this is the end of the stream and everything still held
-   * comes out. Returns views of the output (per channel, or interleaved),
+   * comes out (`profile: true` feeds a denoiser's noise profile instead). Returns views of the output (per channel, or interleaved),
    * valid until the next call into the module.
    */
-  run(frames, { final = false, interleaved = false, outputInterleaved = interleaved } = {}) {
+  run(frames, { final = false, interleaved = false, outputInterleaved = interleaved, profile = false } = {}) {
     this.#live();
     if (this.ended) throw new Error("the stream already ended");
     const e = this.engine.exports;
-    const flags = (interleaved ? 1 : 0) | (outputInterleaved ? 2 : 0) | (final ? 4 : 0);
+    const flags = (interleaved ? 1 : 0) | (outputInterleaved ? 2 : 0) | (final ? 4 : 0) | (profile ? 8 : 0);
     const made = this.guard(() => e.process(this.handle, frames, flags));
     if (made < 0) throw new RangeError(this.error());
     if (final) this.ended = true;
