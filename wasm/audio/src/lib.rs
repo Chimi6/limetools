@@ -19,6 +19,17 @@
 //! - `denoise_new(channels, rate, reduction_db, sensitivity)`: the
 //!   spectral-gate denoiser; chunks processed with flag 8 are its noise
 //!   profile (no output), the rest the signal.
+//! - `spectrogram_new(channels, rate, expected_frames, fft_size, hop,
+//!   max_columns)`: a spectrogram, one byte a cell (0 for a default
+//!   size, hop or column cap). `spectrogram_info(h) -> ptr` to f64s
+//!   [rate, fft size, hop, frames per column, bins, columns, frames] (the
+//!   last two after the final `process`), `spectrogram_data(h) -> ptr` the
+//!   cells (columns × bins bytes). Then any span again, from the input
+//!   buffer: `spectrogram_touched(h, total, start, end)` puts the columns
+//!   that frames [start, end) reach in `spans_ptr()` as [c0, c1), and
+//!   `spectrogram_span(h, frames, offset, total, c0, c1)` recomputes them
+//!   from `frames` frames of the signal written at `input(h, frames)`,
+//!   starting at frame `offset`; `spectrogram_span_ptr(h)` is the bytes.
 //!
 //! Then, any number of times: `input(h, frames) -> ptr` gives the
 //! processor's input buffer (planar: channel c at ptr + 4·c·frames; or
@@ -38,6 +49,17 @@
 //! and `peaks_level_len(h, level)` (min/max pairs). Levels after the final
 //! `process`: `levels_ptr(h)` / `levels_len(h)` (f32 dBFS).
 //!
+//! Spectral edits (an STFT mask; see the crate's `spectral`), not a
+//! processor: `mask_input(channels, frames) -> ptr` is a planar buffer for
+//! the host to write samples [offset, offset + frames) of the signal into,
+//! `mask_edits(n) -> ptr` room for n edits of 7 f64s each [from frame, to
+//! frame, lo Hz, hi Hz, gain dB, feather, on], then
+//! `spectral_mask(channels, frames, offset, total, rate, edits, fft_size,
+//! start, end)` computes output frames [start, end) (returns end - start
+//! or -1) into `mask_output(c) -> ptr`. `spectral_span(total, rate, edits,
+//! fft_size)` returns 1 and puts the span the edits change in
+//! `spans_ptr()`, or 0 when they change nothing.
+//!
 //! Silence search, on an envelope the host writes into `scratch(n)`:
 //! `find_silences(n, hop, frames, threshold_db, min_frames, pad_frames)`
 //! returns the number of spans (or -1), and `spans_ptr()` points at them
@@ -48,6 +70,8 @@
 //! arguments are refused with a message, never a trap.
 
 use audio::limits::*;
+use audio::spectral::SpectralEdit;
+use audio::spectrogram::{Layout, SpectrogramBuilder, columns_touched};
 use audio::{
     Denoiser, FadeShape, LevelMeter, Limiter, Loudness, Meter, Method, Peaks, Quality, Resampler,
     Stretcher, apply_fades, find_silences as find_spans,
@@ -58,6 +82,12 @@ const VERSION: &str = env!("CARGO_PKG_VERSION");
 
 /// The largest chunk one `process` call takes (frames).
 const MAX_FRAMES: usize = 1 << 22;
+
+/// The most samples (all channels) one `spectral_mask` call takes.
+const MAX_MASK_SAMPLES: usize = 1 << 26;
+
+/// The most spectral edits one call takes.
+const MAX_EDITS: usize = 4096;
 
 enum Proc {
     Stretch(Box<Stretcher>),
@@ -75,6 +105,15 @@ enum Proc {
     Peaks(Option<Box<Peaks>>, Vec<Vec<Vec<f32>>>),
     Levels(Option<Box<LevelMeter>>, Vec<f32>),
     Denoise(Box<Denoiser>),
+    Spectrogram(Box<SpectrogramState>),
+}
+
+struct SpectrogramState {
+    builder: Option<SpectrogramBuilder>,
+    layout: Layout,
+    info: Vec<f64>,
+    data: Vec<u8>,
+    span: Vec<u8>,
 }
 
 struct Slot {
@@ -92,6 +131,9 @@ struct State {
     error: &'static str,
     scratch: Vec<f32>,
     spans: Vec<f64>,
+    mask_in: Vec<f32>,
+    mask_edits: Vec<f64>,
+    mask_out: Vec<Vec<f32>>,
 }
 
 thread_local! {
@@ -100,6 +142,9 @@ thread_local! {
         error: "",
         scratch: Vec::new(),
         spans: Vec::new(),
+        mask_in: Vec::new(),
+        mask_edits: Vec::new(),
+        mask_out: Vec::new(),
     }) };
 }
 
@@ -473,6 +518,19 @@ pub extern "C" fn process(h: u32, frames: u32, flags: u32) -> i32 {
                     d.finish(out);
                 }
             }
+            Proc::Spectrogram(st) => {
+                if let Some(b) = &mut st.builder {
+                    b.push(&views);
+                }
+                if last {
+                    if let Some(b) = st.builder.take() {
+                        let spec = b.finish();
+                        st.info[5] = spec.columns as f64;
+                        st.info[6] = spec.frames as f64;
+                        st.data = spec.data;
+                    }
+                }
+            }
             Proc::Peaks(p, levels) => {
                 if let Some(pk) = p {
                     pk.push(&views);
@@ -691,6 +749,334 @@ pub extern "C" fn find_silences(
             s.spans.push(*b as f64);
         }
         spans.len() as i32
+    })
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn spectrogram_new(
+    channels: u32,
+    rate: f64,
+    expected_frames: f64,
+    fft_size: u32,
+    hop: u32,
+    max_columns: u32,
+) -> u32 {
+    if !check_channels(channels) {
+        return fail("channels must be 1 to 32");
+    }
+    if !check_rate(rate) {
+        return fail("sample rate must be 1000 to 768000 Hz");
+    }
+    if !(0.0..9.0e15).contains(&expected_frames) {
+        return fail("expected frames must be a non-negative frame count");
+    }
+    if fft_size != 0 && !(fft_size.is_power_of_two() && (64..=32768).contains(&fft_size)) {
+        return fail("FFT size must be a power of two, 64 to 32768");
+    }
+    let layout = Layout::new(
+        rate,
+        expected_frames as u64,
+        (fft_size != 0).then_some(fft_size as usize),
+        (hop != 0).then_some(hop as usize),
+        (max_columns != 0).then_some(max_columns as usize),
+    );
+    if layout.hop > layout.fft_size {
+        return fail("hop must be at most the FFT size");
+    }
+    let info = vec![
+        rate,
+        layout.fft_size as f64,
+        layout.hop as f64,
+        layout.frames_per_column as f64,
+        layout.bins() as f64,
+        0.0,
+        0.0,
+    ];
+    add(
+        channels as usize,
+        Proc::Spectrogram(Box::new(SpectrogramState {
+            builder: Some(SpectrogramBuilder::new(channels as usize, layout)),
+            layout,
+            info,
+            data: Vec::new(),
+            span: Vec::new(),
+        })),
+    )
+}
+
+fn spectrogram_state(slots: &mut [Option<Slot>], h: u32) -> Option<&mut SpectrogramState> {
+    match slot(slots, h) {
+        Some(Slot {
+            proc: Proc::Spectrogram(st),
+            ..
+        }) => Some(st),
+        _ => None,
+    }
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn spectrogram_info(h: u32) -> *const f64 {
+    STATE.with_borrow_mut(|s| {
+        spectrogram_state(&mut s.slots, h).map_or(std::ptr::null(), |st| st.info.as_ptr())
+    })
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn spectrogram_data(h: u32) -> *const u8 {
+    STATE.with_borrow_mut(|s| {
+        spectrogram_state(&mut s.slots, h).map_or(std::ptr::null(), |st| st.data.as_ptr())
+    })
+}
+
+/// The columns frames [start, end) reach, as [c0, c1) at `spans_ptr()`.
+#[unsafe(no_mangle)]
+pub extern "C" fn spectrogram_touched(h: u32, total: f64, start: f64, end: f64) -> i32 {
+    let ok = |v: f64| (0.0..9.0e15).contains(&v);
+    STATE.with_borrow_mut(|s| {
+        let Some(st) = spectrogram_state(&mut s.slots, h) else {
+            s.error = "no such spectrogram";
+            return -1;
+        };
+        if !ok(total) || !ok(start) || !ok(end) {
+            s.error = "frames must be non-negative frame counts";
+            return -1;
+        }
+        let (c0, c1) = columns_touched(&st.layout, total as u64, start as u64, end as u64);
+        s.spans.clear();
+        s.spans.push(c0 as f64);
+        s.spans.push(c1 as f64);
+        (c1 - c0) as i32
+    })
+}
+
+/// Recomputes columns [c0, c1) from the `frames` frames in the input
+/// buffer (frames [offset, offset + frames) of a `total`-frame signal).
+/// Returns the column count, or -1.
+#[unsafe(no_mangle)]
+pub extern "C" fn spectrogram_span(
+    h: u32,
+    frames: u32,
+    offset: f64,
+    total: f64,
+    c0: u32,
+    c1: u32,
+) -> i32 {
+    let ok = |v: f64| (0.0..9.0e15).contains(&v);
+    STATE.with_borrow_mut(|s| {
+        let Some(slot) = slot(&mut s.slots, h) else {
+            s.error = "no such spectrogram";
+            return -1;
+        };
+        let ch = slot.ch;
+        let n = frames as usize;
+        if slot.input.len() < n * ch {
+            s.error = "more frames than the input buffer holds";
+            return -1;
+        }
+        if !ok(offset) || !ok(total) || c1 < c0 {
+            s.error = "frames must be non-negative frame counts, and c0 at most c1";
+            return -1;
+        }
+        let Proc::Spectrogram(st) = &mut slot.proc else {
+            s.error = "no such spectrogram";
+            return -1;
+        };
+        let fpc = st.layout.frames_per_column as u64;
+        let need_end = (c1 as u64 * fpc + st.layout.fft_size as u64).min(total as u64);
+        if (offset as u64) > c0 as u64 * fpc || (offset as u64 + n as u64) < need_end {
+            s.error = "the frames given do not cover those columns";
+            return -1;
+        }
+        let views: Vec<&[f32]> = (0..ch).map(|c| &slot.input[c * n..(c + 1) * n]).collect();
+        st.span = audio::spectrogram::columns(
+            &st.layout,
+            &views,
+            offset as u64,
+            total as u64,
+            c0 as usize,
+            c1 as usize,
+        );
+        (st.span.len() / st.layout.bins()) as i32
+    })
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn spectrogram_span_ptr(h: u32) -> *const u8 {
+    STATE.with_borrow_mut(|s| {
+        spectrogram_state(&mut s.slots, h).map_or(std::ptr::null(), |st| st.span.as_ptr())
+    })
+}
+
+/// A planar buffer for `frames` frames of `channels` channels, or 0.
+#[unsafe(no_mangle)]
+pub extern "C" fn mask_input(channels: u32, frames: u32) -> *mut f32 {
+    if !check_channels(channels) {
+        fail("channels must be 1 to 32");
+        return std::ptr::null_mut();
+    }
+    let need = channels as usize * frames as usize;
+    if need > MAX_MASK_SAMPLES {
+        fail("at most 67108864 samples a call");
+        return std::ptr::null_mut();
+    }
+    STATE.with_borrow_mut(|s| {
+        if s.mask_in.len() < need {
+            s.mask_in.resize(need, 0.0);
+        }
+        s.mask_in.as_mut_ptr()
+    })
+}
+
+/// Room for `n` edits of 7 f64s, or 0.
+#[unsafe(no_mangle)]
+pub extern "C" fn mask_edits(n: u32) -> *mut f64 {
+    if n as usize > MAX_EDITS {
+        fail("at most 4096 edits");
+        return std::ptr::null_mut();
+    }
+    STATE.with_borrow_mut(|s| {
+        let need = 7 * n as usize;
+        if s.mask_edits.len() < need.max(1) {
+            s.mask_edits.resize(need.max(1), 0.0);
+        }
+        s.mask_edits.as_mut_ptr()
+    })
+}
+
+fn read_edits(raw: &[f64], n: usize) -> Result<Vec<SpectralEdit>, &'static str> {
+    if raw.len() < 7 * n {
+        return Err("more edits than the edit buffer holds");
+    }
+    raw[..7 * n]
+        .chunks_exact(7)
+        .map(|e| {
+            if !e[..6].iter().all(|v| v.is_finite()) {
+                return Err("an edit's numbers must be finite");
+            }
+            Ok(SpectralEdit {
+                from_frame: e[0],
+                to_frame: e[1],
+                lo_hz: e[2],
+                hi_hz: e[3],
+                gain_db: e[4],
+                feather: e[5].clamp(0.0, 1.0),
+                on: e[6] != 0.0,
+            })
+        })
+        .collect()
+}
+
+fn check_fft(fft_size: u32) -> Result<Option<usize>, &'static str> {
+    if fft_size == 0 {
+        Ok(None)
+    } else if fft_size.is_power_of_two() && (64..=32768).contains(&fft_size) {
+        Ok(Some(fft_size as usize))
+    } else {
+        Err("FFT size must be a power of two, 64 to 32768")
+    }
+}
+
+/// Output frames [start, end) of the spectral edits on a `total`-frame
+/// signal, from samples [offset, offset + frames) in `mask_input`.
+#[unsafe(no_mangle)]
+#[allow(clippy::too_many_arguments)]
+pub extern "C" fn spectral_mask(
+    channels: u32,
+    frames: u32,
+    offset: f64,
+    total: f64,
+    rate: f64,
+    edits: u32,
+    fft_size: u32,
+    start: f64,
+    end: f64,
+) -> i32 {
+    let ok = |v: f64| (0.0..9.0e15).contains(&v);
+    STATE.with_borrow_mut(|s| {
+        let ch = channels as usize;
+        let n = frames as usize;
+        let checked = (|| {
+            if !check_channels(channels) {
+                return Err("channels must be 1 to 32");
+            }
+            if !check_rate(rate) {
+                return Err("sample rate must be 1000 to 768000 Hz");
+            }
+            if s.mask_in.len() < ch * n {
+                return Err("more frames than the input buffer holds");
+            }
+            if !ok(offset) || !ok(total) || !ok(start) || !ok(end) || end < start {
+                return Err("frames must be non-negative frame counts, start at most end");
+            }
+            if (end - start) as usize * ch > MAX_MASK_SAMPLES {
+                return Err("at most 67108864 samples a call");
+            }
+            let fft = check_fft(fft_size)?;
+            let edits = read_edits(&s.mask_edits, edits as usize)?;
+            Ok((fft, edits))
+        })();
+        let (fft, edits) = match checked {
+            Ok(v) => v,
+            Err(e) => {
+                s.error = e;
+                return -1;
+            }
+        };
+        let views: Vec<&[f32]> = (0..ch).map(|c| &s.mask_in[c * n..(c + 1) * n]).collect();
+        s.mask_out = audio::spectral_mask_range(
+            &views,
+            offset as usize,
+            total as usize,
+            rate,
+            &edits,
+            fft,
+            start as usize,
+            end as usize,
+        );
+        s.mask_out.first().map_or(0, |o| o.len() as i32)
+    })
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn mask_output(c: u32) -> *const f32 {
+    STATE.with_borrow(|s| {
+        s.mask_out
+            .get(c as usize)
+            .map_or(std::ptr::null(), |o| o.as_ptr())
+    })
+}
+
+/// 1 with the span the edits change at `spans_ptr()` as [start, end), 0
+/// when they change nothing, -1 on bad arguments.
+#[unsafe(no_mangle)]
+pub extern "C" fn spectral_span(total: f64, rate: f64, edits: u32, fft_size: u32) -> i32 {
+    STATE.with_borrow_mut(|s| {
+        let checked = (|| {
+            if !check_rate(rate) {
+                return Err("sample rate must be 1000 to 768000 Hz");
+            }
+            if !(0.0..9.0e15).contains(&total) {
+                return Err("frames must be a non-negative frame count");
+            }
+            let fft = check_fft(fft_size)?;
+            Ok((fft, read_edits(&s.mask_edits, edits as usize)?))
+        })();
+        let (fft, edits) = match checked {
+            Ok(v) => v,
+            Err(e) => {
+                s.error = e;
+                return -1;
+            }
+        };
+        s.spans.clear();
+        match audio::spectral_span(total as usize, rate, &edits, fft) {
+            Some((a, b)) => {
+                s.spans.push(a as f64);
+                s.spans.push(b as f64);
+                1
+            }
+            None => 0,
+        }
     })
 }
 

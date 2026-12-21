@@ -7,6 +7,46 @@ cut from. Every change a user can see adds a line under Unreleased.
 
 ## [Unreleased]
 
+## [audio 0.3.0] - 2026-12-21
+
+Spectral edits and spectrograms in Rust, for LimeKit's Audio Studio,
+replacing its TypeScript (`studio/audio/spectral.ts`, `lib/spectrogram.ts`)
+with the same maths and bytes, 6 to 7 times faster on whole files. The
+module is 203 KB (76 KB gzipped), was 166 KB; budget 215,000.
+
+### Added
+
+- `spectralMask(channels, sampleRate, edits, { range, fftSize })`: boxes
+  `{ fromFrame, toFrame, loHz, hiHz, gainDb, feather, on }` removed
+  (`gainDb` -120), turned down or boosted by an STFT mask: periodic Hann
+  at a quarter hop, raised-cosine feather in time and frequency, only the
+  frames a box touches transformed, every other sample the input's bit for
+  bit. Within 1.5e-8 RMS of the TypeScript. With `range: [start, end]`
+  only that span is computed, from only the input around it, identical to
+  that part of the whole result. `spectralSpan(frames, sampleRate, edits)`
+  is the span edits reach. Four minutes of stereo under one box in 0.26 s
+  (TypeScript 1.8 s); a 2 s box's span in 2 ms.
+- `spectrogramBuilder({ channels, sampleRate, expectedFrames, fftSize,
+  hop, maxColumns })` and `spectrogram(channels, sampleRate, …)`: the
+  Audio Studio's layout and byte cells (-140 dB floor, a full-scale sine
+  reads 0 dB), streaming; `p.columns(channels, startFrame, endFrame)`
+  recomputes just the columns a span reaches, byte for byte as a rebuild.
+  Four minutes of stereo in 0.16 s, an hour in 1.1 s (TypeScript 1.0 s
+  and 8.4 s). `defaultFftSize` and `cellDb` in `audio.js`.
+- C ABI: `spectrogram_new`, `spectrogram_info`, `spectrogram_data`,
+  `spectrogram_touched`, `spectrogram_span`, `spectrogram_span_ptr`,
+  `mask_input`, `mask_edits`, `spectral_mask`, `mask_output`,
+  `spectral_span`.
+- `wasm/audio/bench-spectral.mjs`: both against LimeKit's TypeScript in
+  node, with their parity.
+
+### Changed
+
+- The FFT's passes are written in SIMD128 (the first pass as 4 × 4
+  transposes, which LLVM did not vectorise): a 2048-point transform takes
+  5.5 µs, was 7.4 µs, so the vocoder and the denoiser are faster too
+  (smoke test: vocoder 1.5× 481 → 396 ms, denoise 1.42 → 1.20 s).
+
 ## [audio 0.2.0] - 2026-12-10
 
 Silence detection and noise reduction, written from scratch, for

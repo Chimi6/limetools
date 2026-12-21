@@ -110,10 +110,69 @@ impl Fft {
 
 #[inline(always)]
 fn radix4(pass: &Pass, s: usize, xr: &[f32], xi: &[f32], yr: &mut [f32], yi: &mut [f32]) {
+    if s == 1 && pass.m % 4 == 0 {
+        radix4_first(pass, xr, xi, yr, yi);
+        return;
+    }
     if s < 4 {
         radix4_short(pass, s, xr, xi, yr, yi);
         return;
     }
+    #[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
+    {
+        radix4_wide(pass, s, xr, xi, yr, yi);
+    }
+    #[cfg(not(all(target_arch = "wasm32", target_feature = "simd128")))]
+    radix4_auto(pass, s, xr, xi, yr, yi);
+}
+
+/// The passes with stride 4 and up in SIMD128: four q at a time, the
+/// twiddles of p in every lane.
+#[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
+#[inline(always)]
+fn radix4_wide(pass: &Pass, s: usize, xr: &[f32], xi: &[f32], yr: &mut [f32], yi: &mut [f32]) {
+    use crate::simd::*;
+    let m = pass.m;
+    let [w1r, w1i, w2r, w2i, w3r, w3i] = &pass.w;
+    let (xr, xi) = (&xr[..4 * m * s], &xi[..4 * m * s]);
+    let (yr, yi) = (&mut yr[..4 * m * s], &mut yi[..4 * m * s]);
+    for p in 0..m {
+        let (c1, s1) = (f32x4_splat(w1r[p]), f32x4_splat(w1i[p]));
+        let (c2, s2) = (f32x4_splat(w2r[p]), f32x4_splat(w2i[p]));
+        let (c3, s3) = (f32x4_splat(w3r[p]), f32x4_splat(w3i[p]));
+        let (a0, b0, c0, d0) = (s * p, s * (p + m), s * (p + 2 * m), s * (p + 3 * m));
+        let o = s * 4 * p;
+        for q in (0..s).step_by(4) {
+            let (a_r, a_i) = (load(xr, a0 + q), load(xi, a0 + q));
+            let (b_r, b_i) = (load(xr, b0 + q), load(xi, b0 + q));
+            let (c_r, c_i) = (load(xr, c0 + q), load(xi, c0 + q));
+            let (d_r, d_i) = (load(xr, d0 + q), load(xi, d0 + q));
+            let apcr = f32x4_add(a_r, c_r);
+            let apci = f32x4_add(a_i, c_i);
+            let amcr = f32x4_sub(a_r, c_r);
+            let amci = f32x4_sub(a_i, c_i);
+            let bpdr = f32x4_add(b_r, d_r);
+            let bpdi = f32x4_add(b_i, d_i);
+            let jr = f32x4_sub(b_i, d_i);
+            let ji = f32x4_sub(d_r, b_r);
+            store(yr, o + q, f32x4_add(apcr, bpdr));
+            store(yi, o + q, f32x4_add(apci, bpdi));
+            let (r, i) = cmul(f32x4_add(amcr, jr), f32x4_add(amci, ji), c1, s1);
+            store(yr, o + s + q, r);
+            store(yi, o + s + q, i);
+            let (r, i) = cmul(f32x4_sub(apcr, bpdr), f32x4_sub(apci, bpdi), c2, s2);
+            store(yr, o + 2 * s + q, r);
+            store(yi, o + 2 * s + q, i);
+            let (r, i) = cmul(f32x4_sub(amcr, jr), f32x4_sub(amci, ji), c3, s3);
+            store(yr, o + 3 * s + q, r);
+            store(yi, o + 3 * s + q, i);
+        }
+    }
+}
+
+#[cfg(not(all(target_arch = "wasm32", target_feature = "simd128")))]
+#[inline(always)]
+fn radix4_auto(pass: &Pass, s: usize, xr: &[f32], xi: &[f32], yr: &mut [f32], yi: &mut [f32]) {
     let m = pass.m;
     let [w1r, w1i, w2r, w2i, w3r, w3i] = &pass.w;
     for p in 0..m {
@@ -158,6 +217,69 @@ fn radix4(pass: &Pass, s: usize, xr: &[f32], xi: &[f32], yr: &mut [f32], yi: &mu
             y3i[q] = t3r * s3 + t3i * c3;
         }
     }
+}
+
+/// The first pass (stride 1) in SIMD128, four butterflies at a time: the
+/// loads are contiguous, and the four outputs of each butterfly, which
+/// land next to each other, are written as a 4 × 4 transpose (shuffles)
+/// instead of scattered. LLVM does not find this shape on its own.
+#[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
+#[inline(always)]
+fn radix4_first(pass: &Pass, xr: &[f32], xi: &[f32], yr: &mut [f32], yi: &mut [f32]) {
+    use crate::simd::*;
+    let m = pass.m;
+    let [w1r, w1i, w2r, w2i, w3r, w3i] = &pass.w;
+    let (ar, rest) = xr[..4 * m].split_at(m);
+    let (br, rest) = rest.split_at(m);
+    let (cr, dr) = rest.split_at(m);
+    let (ai, rest) = xi[..4 * m].split_at(m);
+    let (bi, rest) = rest.split_at(m);
+    let (ci, di) = rest.split_at(m);
+    for (blk, (yr, yi)) in yr[..4 * m]
+        .chunks_exact_mut(16)
+        .zip(yi[..4 * m].chunks_exact_mut(16))
+        .enumerate()
+    {
+        let p = 4 * blk;
+        let (a_r, a_i, b_r, b_i) = (load(ar, p), load(ai, p), load(br, p), load(bi, p));
+        let (c_r, c_i, d_r, d_i) = (load(cr, p), load(ci, p), load(dr, p), load(di, p));
+        let apcr = f32x4_add(a_r, c_r);
+        let apci = f32x4_add(a_i, c_i);
+        let amcr = f32x4_sub(a_r, c_r);
+        let amci = f32x4_sub(a_i, c_i);
+        let bpdr = f32x4_add(b_r, d_r);
+        let bpdi = f32x4_add(b_i, d_i);
+        let jr = f32x4_sub(b_i, d_i);
+        let ji = f32x4_sub(d_r, b_r);
+        let o0r = f32x4_add(apcr, bpdr);
+        let o0i = f32x4_add(apci, bpdi);
+        let (o1r, o1i) = cmul(
+            f32x4_add(amcr, jr),
+            f32x4_add(amci, ji),
+            load(w1r, p),
+            load(w1i, p),
+        );
+        let (o2r, o2i) = cmul(
+            f32x4_sub(apcr, bpdr),
+            f32x4_sub(apci, bpdi),
+            load(w2r, p),
+            load(w2i, p),
+        );
+        let (o3r, o3i) = cmul(
+            f32x4_sub(amcr, jr),
+            f32x4_sub(amci, ji),
+            load(w3r, p),
+            load(w3i, p),
+        );
+        store_transposed(yr, o0r, o1r, o2r, o3r);
+        store_transposed(yi, o0i, o1i, o2i, o3i);
+    }
+}
+
+#[cfg(not(all(target_arch = "wasm32", target_feature = "simd128")))]
+#[inline(always)]
+fn radix4_first(pass: &Pass, xr: &[f32], xi: &[f32], yr: &mut [f32], yi: &mut [f32]) {
+    radix4_short(pass, 1, xr, xi, yr, yi);
 }
 
 /// The first passes (stride 1 or 2): the loop runs over p instead, so the

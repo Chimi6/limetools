@@ -11,6 +11,8 @@
 //   const stats  = audio.loudness(channels, 44100); // { integrated, range, truePeak, … }
 //   const gaps   = audio.silences(channels, 44100, { threshold: -40, minLength: 0.5 });
 //   const clean  = audio.denoise(channels, 44100, { noise: [0, 22050], reduction: 18 });
+//   const edited = audio.spectralMask(channels, 44100, [{ fromFrame: 44100, toFrame: 88200, loHz: 18000, hiHz: 20000, gainDb: -120 }]);
+//   const spec   = audio.spectrogram(channels, 44100); // { bins, columns, data: Uint8Array, … }
 //
 //   // Or streaming, chunk by chunk, for files too long to hold twice:
 //   const s = audio.stretcher({ channels: 2, sampleRate: 44100, speed: 1.5 });
@@ -30,6 +32,22 @@
 const METHODS = { wsola: 0, vocoder: 1 };
 const SHAPES = { linear: 0, equalPower: 1, sCurve: 2, exponential: 3, logarithmic: 4 };
 const CHUNK = 65536;
+/** The most frames one `input` call takes (the module's MAX_FRAMES). */
+const MAX_INPUT = 1 << 22;
+/** Frames of spectral-mask output computed per call. */
+const MASK_BLOCK = 1 << 19;
+
+/** The spectral mask's and the spectrogram's default FFT size: the power of two at or above 40 ms (2048 at 44.1 and 48 kHz). */
+export function defaultFftSize(sampleRate) {
+  let p = 2;
+  while (p < Math.round(sampleRate * 0.04)) p *= 2;
+  return Math.min(16384, Math.max(256, p));
+}
+
+/** A spectrogram cell's byte as dB (byte 0 is at or below -140 dB). */
+export function cellDb(byte) {
+  return -140 + (byte * 140) / 255;
+}
 
 export class AudioEngine {
   /** `source` is a URL, a Response, an ArrayBuffer or a Uint8Array of `audio.wasm`. */
@@ -148,6 +166,56 @@ export class AudioEngine {
         levels.push({ binSize: binSize * 2 ** l, channels: chans });
       }
       return levels;
+    };
+    return p;
+  }
+
+  /**
+   * A spectrogram, one byte a cell: `push` chunks, then `result()` =
+   * `{ sampleRate, fftSize, hop, framesPerColumn, bins, columns, frames,
+   * data }` (column-major: cell (c, b) is `data[c * bins + b]`, see
+   * `cellDb`). `fftSize`, `hop` and `maxColumns` default to about 40 ms, a
+   * quarter of it and 16384 columns for `expectedFrames`; `p.layout` is
+   * the layout chosen. `p.columns(channels, startFrame, endFrame)`
+   * recomputes, from the whole (edited) channels, just the columns that
+   * frames [startFrame, endFrame) reach: `{ firstColumn, columns, bins,
+   * data }`, byte for byte what a full rebuild would give there.
+   */
+  spectrogramBuilder({ channels, sampleRate, expectedFrames = 0, fftSize = 0, hop = 0, maxColumns = 0 }) {
+    const p = this.#make(channels, () => this.exports.spectrogram_new(channels, sampleRate, expectedFrames, fftSize, hop, maxColumns), { ratio: 0 });
+    const info = () => new Float64Array(this.exports.memory.buffer, this.exports.spectrogram_info(p.handle) >>> 0, 7);
+    const v = info();
+    p.layout = { sampleRate: v[0], fftSize: v[1], hop: v[2], framesPerColumn: v[3] };
+    const bins = v[4];
+    p.bins = bins;
+    p.result = () => {
+      if (!p.ended) p.flush();
+      const v = info();
+      const e = this.exports;
+      const data = new Uint8Array(new Uint8Array(e.memory.buffer, e.spectrogram_data(p.handle) >>> 0, v[5] * bins));
+      return { ...p.layout, bins, columns: v[5], frames: v[6], data };
+    };
+    p.columns = (chans, startFrame, endFrame) => {
+      if (chans.length !== channels) throw new RangeError(`expected ${channels} channels`);
+      const total = chans[0].length;
+      const count = this.#guard(() => this.exports.spectrogram_touched(p.handle, total, Math.max(0, startFrame), Math.max(0, endFrame)));
+      if (count < 0) throw new RangeError(this.#error());
+      const sp = new Float64Array(this.exports.memory.buffer, this.exports.spans_ptr() >>> 0, 2);
+      const [c0, c1] = [sp[0], sp[1]];
+      const data = new Uint8Array((c1 - c0) * bins);
+      const { framesPerColumn: fpc, fftSize: n } = p.layout;
+      const per = Math.max(1, Math.floor((MAX_INPUT - n) / fpc));
+      for (let a = c0; a < c1; a += per) {
+        const b = Math.min(c1, a + per);
+        const w0 = a * fpc, w1 = Math.min(total, b * fpc + n);
+        const views = p.input(w1 - w0);
+        for (let c = 0; c < channels; c++) views[c].set(chans[c].subarray(w0, w1));
+        const got = this.#guard(() => this.exports.spectrogram_span(p.handle, w1 - w0, w0, total, a, b));
+        if (got < 0) throw new RangeError(this.#error());
+        const e = this.exports;
+        data.set(new Uint8Array(e.memory.buffer, e.spectrogram_span_ptr(p.handle) >>> 0, got * bins), (a - c0) * bins);
+      }
+      return { firstColumn: c0, columns: c1 - c0, bins, data };
     };
     return p;
   }
@@ -290,7 +358,74 @@ export class AudioEngine {
     }
   }
 
+  /** The spectrogram of whole channels (see `spectrogramBuilder`). */
+  spectrogram(channels, sampleRate, { fftSize = 0, hop = 0, maxColumns = 0, onProgress } = {}) {
+    const p = this.spectrogramBuilder({ channels: channels.length, sampleRate, expectedFrames: channels[0].length, fftSize, hop, maxColumns });
+    try {
+      this.#feed(p, channels, onProgress);
+      return p.result();
+    } finally {
+      p.free();
+    }
+  }
+
+  /**
+   * Spectral edits: boxes `{ fromFrame, toFrame, loHz, hiHz, gainDb,
+   * feather = 0, on = true }` that remove (`gainDb` -120 or below), turn
+   * down or boost what they cover, by an STFT mask (LimeKit's Audio Studio
+   * maths). Returns new channels; samples the edits cannot reach are the
+   * input's bit for bit. With `range: [start, end]` (frames) only that
+   * span is computed, from only the input around it, and only it is
+   * returned (`end - start` frames, identical to that part of the whole
+   * result), so an editor can patch what an edit changed (`spectralSpan`).
+   */
+  spectralMask(channels, sampleRate, edits, { range, fftSize = 0, onProgress } = {}) {
+    const total = channels[0].length;
+    const ch = channels.length;
+    let [start, end] = range ? (Array.isArray(range) ? range : [range.start, range.end]) : [0, total];
+    start = Math.max(0, Math.min(total, Math.round(start)));
+    end = Math.max(start, Math.min(total, Math.round(end)));
+    const out = channels.map((c) => c.slice(start, end));
+    const span = this.spectralSpan(total, sampleRate, edits, { fftSize });
+    if (!span) return out;
+    const a0 = Math.max(start, span[0]), b0 = Math.min(end, span[1]);
+    const n = fftSize || defaultFftSize(sampleRate);
+    const count = edits.length;
+    for (let a = a0; a < b0; a += MASK_BLOCK) {
+      const b = Math.min(b0, a + MASK_BLOCK);
+      const w0 = Math.max(0, a - n), w1 = Math.min(total, b + n);
+      const e = this.exports;
+      const ptr = this.#guard(() => e.mask_input(ch, w1 - w0)) >>> 0;
+      if (!ptr) throw new RangeError(this.#error());
+      for (let c = 0; c < ch; c++) new Float32Array(e.memory.buffer, ptr + 4 * c * (w1 - w0), w1 - w0).set(channels[c].subarray(w0, w1));
+      const got = this.#guard(() => e.spectral_mask(ch, w1 - w0, w0, total, sampleRate, count, fftSize, a, b));
+      if (got < 0) throw new RangeError(this.#error());
+      for (let c = 0; c < ch; c++) out[c].set(new Float32Array(e.memory.buffer, e.mask_output(c) >>> 0, got), a - start);
+      onProgress?.((b - a0) / (b0 - a0));
+    }
+    return out;
+  }
+
+  /** The span [start, end] (frames) of a `frames`-long signal that `edits` can change, or null when they change nothing. */
+  spectralSpan(frames, sampleRate, edits, { fftSize = 0 } = {}) {
+    this.#writeEdits(edits);
+    const e = this.exports;
+    const r = this.#guard(() => e.spectral_span(frames, sampleRate, edits.length, fftSize));
+    if (r < 0) throw new RangeError(this.#error());
+    if (!r) return null;
+    const v = new Float64Array(e.memory.buffer, e.spans_ptr() >>> 0, 2);
+    return [v[0], v[1]];
+  }
+
   // ---- internals ----
+
+  #writeEdits(edits) {
+    const e = this.exports;
+    const ptr = this.#guard(() => e.mask_edits(edits.length)) >>> 0;
+    if (!ptr) throw new RangeError(this.#error());
+    const v = new Float64Array(e.memory.buffer, ptr, 7 * edits.length);
+    edits.forEach((x, i) => v.set([x.fromFrame, x.toFrame, x.loHz, x.hiHz, x.gainDb, x.feather ?? 0, x.on === false ? 0 : 1], 7 * i));
+  }
 
   #runAll(p, channels, expected, onProgress) {
     const out = channels.map(() => new Float32Array(expected));

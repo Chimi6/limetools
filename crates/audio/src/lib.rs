@@ -12,6 +12,10 @@
 //! - [`silence`]: a level envelope and the silent spans in it.
 //! - [`denoise`](mod@denoise): noise reduction by a spectral gate learnt from a noise
 //!   profile.
+//! - [`spectral`]: spectral edits, boxes of time × frequency removed,
+//!   turned down or boosted by an STFT mask, whole or a span at a time.
+//! - [`spectrogram`](mod@spectrogram): a streaming spectrogram, one byte a
+//!   cell, and any span of its columns recomputed.
 //!
 //! Audio is planar `f32` (one slice per channel). Every processor streams:
 //! `push` chunks of any size, then `finish`; output goes to one `Vec<f32>`
@@ -37,6 +41,10 @@ pub mod loudness;
 pub mod peaks;
 pub mod resample;
 pub mod silence;
+#[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
+mod simd;
+pub mod spectral;
+pub mod spectrogram;
 pub mod stretch;
 pub mod vocoder;
 pub mod window;
@@ -48,6 +56,8 @@ pub use loudness::{Loudness, Meter, measure};
 pub use peaks::{Peaks, peaks_fixed};
 pub use resample::{Quality, Resampler, resample};
 pub use silence::{LevelMeter, find_silences, levels};
+pub use spectral::{SpectralEdit, spectral_mask, spectral_mask_range, spectral_span};
+pub use spectrogram::{Layout, Spectrogram, SpectrogramBuilder};
 pub use stretch::{Method, Stretcher};
 
 /// Limits on what callers may ask for (hostile-input bounds).

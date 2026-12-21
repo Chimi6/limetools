@@ -8,6 +8,11 @@ matters to a browser tool: speed, size, robustness.
 
 ## Released
 
+- **audio 0.3.0**: spectral edits (an STFT mask of boxes, whole or a
+  span at a time) and spectrograms (streaming, any span of columns
+  recomputed) for LimeKit's Audio Studio, off its TypeScript; the FFT in
+  SIMD128.
+
 - **pdf 0.2.0**: a content-stream interpreter, text with glyph positions,
   true redaction (text, image pixels with JPEGs blanked in the DCT domain,
   paths, forms, annotations; scrubbing of metadata) and compression that

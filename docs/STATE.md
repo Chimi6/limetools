@@ -5,6 +5,28 @@ Update this file in the same commit as the change it describes.
 
 ## Now
 
+- 2026-12-21: **audio 0.3.0**: spectral edits (`spectral`) and
+  spectrograms (`spectrogram`) in Rust for LimeKit's Audio Studio,
+  replacing its TypeScript (`studio/audio/spectral.ts`,
+  `lib/spectrogram.ts`) with the same maths and bytes.
+  - `spectralMask` (with `range` for a span from only the input around
+    it, identical to that part of the whole), `spectralSpan`,
+    `spectrogramBuilder` with `columns(channels, start, end)` to recompute
+    a span byte for byte, `spectrogram`.
+  - Measured (`wasm/audio/bench-spectral.mjs`, node 26, 44.1 kHz stereo):
+    one box over 4 min 261 ms against the TypeScript's 1,787 (1.5e-8
+    RMS); a 2 s box's span 2 ms against 42; spectrogram of 4 min 160 ms
+    against 1,008, of an hour 1,144 against 8,354, 0.04 % of cells one
+    step off (f32 against f64 at a byte's edge).
+  - The FFT's passes in SIMD128 intrinsics (`simd.rs`; the first pass as
+    4 × 4 transposes): 2048 points in 5.5 µs, was 7.4, which speeds the
+    vocoder and the denoiser too. The audio tests also pass built for
+    wasm32 with SIMD (run under node's WASI).
+  - Module 203,255 bytes, 76,286 gzipped, budget 215,000.
+  - Known gaps: mono costs what stereo does in the mask (an empty
+    partner in each transform); no progress callback inside one block of
+    the mask (2^19 frames).
+
 - 2026-12-10: **imagefx 0.2.0**: PNG and APNG writing, GIF, PNG and APNG
   reading, our own DEFLATE both ways; for Pixel Studio's animation import
   and export (off UPNG.js, gifenc, gifuct-js).

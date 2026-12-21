@@ -3,8 +3,9 @@
 Audio DSP for the browser, written from scratch in Rust: pitch-preserving
 time-stretch (0.25× to 4×) and pitch shift, sample-rate conversion,
 ITU-R BS.1770-4 / EBU R128 loudness with true peak, loudness normalisation
-with a true-peak limiter, gain, fades, waveform peaks, silence detection
-and spectral-gate noise reduction. Everything
+with a true-peak limiter, gain, fades, waveform peaks, silence detection,
+spectral-gate noise reduction, spectral edits (boxes of time × frequency
+removed, turned down or boosted) and spectrograms. Everything
 streams (`push` chunks of any size, then `finish`), so an hour-long file
 never has to be held twice. No dependencies; `std` only for float maths.
 The WebAssembly build and its JavaScript API are in `wasm/audio`.
@@ -22,7 +23,9 @@ The WebAssembly build and its JavaScript API are in `wasm/audio`.
 | `peaks` | waveform min/max | streaming, mipmap pyramid |
 | `silence` | silent spans | 10 ms RMS envelope of the loudest channel, runs under a threshold, minimum length, padding next to sound |
 | `denoise` | noise reduction | spectral gate: STFT (46 ms Hann, 75 % overlap), per-bin threshold from a noise profile, soft knee, smoothed and held gains, linked channels |
-| `fft` | for the vocoder | Stockham radix-4, split real/imaginary arrays |
+| `spectral` | spectral edits | STFT mask: 40 ms periodic Hann at a quarter hop, raised-cosine feather in time and frequency, only the frames a box touches transformed, a span at a time |
+| `spectrogram` | spectrograms | streaming STFT, column-averaged power, one byte a cell (-140 to 0 dB re a full-scale sine), any span of columns recomputed |
+| `fft` | for the vocoder, the denoiser, the mask and the spectrogram | Stockham radix-4, split real/imaginary arrays, SIMD128 passes; real frames two to a transform |
 
 ### Time-stretch
 
@@ -125,6 +128,32 @@ constant, so with no reduction the output equals the input (tested to
 reduction gives 23 dB SNR and 24 dB gives 28 dB; noise alone drops 15 dB
 at a 20 dB setting (`tests/denoise.rs`).
 
+### Spectral edits and spectrograms
+
+`spectral` is LimeKit's Audio Studio mask (`studio/audio/spectral.ts`),
+which it replaces, with the same maths: a periodic Hann window of about
+40 ms (2048 points at 44.1 and 48 kHz) at a quarter hop, where the squared
+windows sum to exactly 3/2; each frame's mask is the product, over the
+boxes that reach its centre, of 1 + (gain − 1) · wt · wf, with wt and wf
+raised-cosine feathers over `feather` · half the box from each edge, in
+time and in frequency. Only frames whose centre lies in a box are
+transformed (three more each side, so every written sample has its four
+frames; runs under eight frames apart merge); frames with a mask of 1 add
+back their input in f64, and every sample outside the runs is copied bit
+for bit. Two channels go through one complex FFT (the mask is real and
+symmetric, so it masks both). `spectral_mask_range` computes only a span,
+from only the input around it, identical to that part of the whole
+result; `spectral_span` says which span the edits reach.
+
+`spectrogram` is LimeKit's `lib/spectrogram.ts` layout and bytes: FFT
+frames every hop (a quarter window; a half once a column averages sixteen
+frames), columns of whole hops averaging every frame that starts in them,
+capped at 16384 columns, channels' powers averaged, byte 0 at -140 dB and
+255 at 0 dB (a full-scale sine in its bin). Frames are transformed two at
+a time (both channels of a stereo frame, or consecutive frames of a mono
+one), paired within each column, so `columns` recomputes any span of
+columns from the audio around it byte for byte the same as a full build.
+
 ### Resampler
 
 h(t) = fc · sinc(fc t) · Kaiser(t / T), cut-off and length from Kaiser's
@@ -213,7 +242,19 @@ Every test signal (`tests/resample.rs`) from 1 % to 90 % of the lower
 Nyquist resamples with more than 100 dB SNR, and tones between the new and
 old Nyquist leave less than -110 dB.
 
-## Limits (0.2.0)
+Spectral edits and spectrograms against an f64 port of the TypeScript
+they replace (`tests/spectral.rs`) and against the TypeScript itself in
+node (`wasm/audio/bench-spectral.mjs`, 4 min of stereo): the mask differs
+by 1.5e-8 RMS (2e-8 against the f64 port) and is bit-identical outside
+the span the edits reach; a box removes a 19 kHz tone by more than 40 dB
+(about 180) and moves the tones beside it and the tone outside it by under
+0.1 dB; a -20 dB box feathered to its centre reads -20 dB there and the
+raised cosine's half way (-5.2 dB) a quarter of the way in. Spectrogram
+cells match the TypeScript's in all but 0.04 % (one step, where f32 and
+f64 round either side of a byte's edge); a full-scale bin-centred sine
+reads byte 255.
+
+## Limits (0.3.0)
 
 - No formant preservation for pitch shift (voices shifted far sound
   chipmunk-like or deep, as with atempo + asetrate).
@@ -224,13 +265,15 @@ old Nyquist leave less than -110 dB.
 - The denoiser is for steady noise (hiss, hum, fans) learnt from a
   profile; it does not track noise that changes, and strong settings
   leave some "musical" blips and dull quiet consonants.
+- The spectral mask transforms a mono signal with an empty partner, so
+  mono costs what stereo does.
 - No dual-mono option for mono loudness (BS.1770 counts mono once, as
   ebur128 does by default).
 
 ## Testing
 
 ```
-cargo test -p limetools-audio            # unit, EBU, resampler, stretch, dynamics, silence, denoise
+cargo test -p limetools-audio            # unit, EBU, resampler, stretch, dynamics, silence, denoise, spectral
 cargo run --release -p limetools-audio --example speed
 cargo build --profile bench -p limetools-audio --example audiotool
 python3 bench/audio_compare.py stretch [extra.wav ...]   # needs numpy and ffmpeg

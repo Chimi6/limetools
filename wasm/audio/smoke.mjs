@@ -1,6 +1,6 @@
 // Proves the module in the browser's execution model under node: loads it,
 // stretches, pitch-shifts, resamples, measures, normalises, fades, peaks,
-// finds silences in and denoises synthetic audio through audio.js, and checks the results, the
+// finds silences in, denoises, spectrally edits and draws spectrograms of synthetic audio through audio.js, and checks the results, the
 // streaming and interleaved paths, and the errors.
 // Run from the repository root after building for wasm32.
 import { readFileSync } from "node:fs";
@@ -160,6 +160,52 @@ for (const method of ["wsola", "vocoder"]) {
   check(refused, "denoise needs a profile");
 }
 
+// Spectral edits: a box removes a 19 kHz tone inside it, nothing else
+// moves, samples out of reach are the input's, and a range is that part of
+// the whole.
+{
+  const n = rate * 3;
+  const mix = (ph) => Float32Array.from({ length: n }, (_, i) => 0.3 * Math.sin((2 * Math.PI * 440 * i) / rate + ph) + 0.1 * Math.sin((2 * Math.PI * 19000 * i) / rate));
+  const x = [mix(0), mix(1)];
+  const box = { fromFrame: rate, toFrame: 2 * rate, loHz: 18000, hiHz: 20000, gainDb: -120, feather: 0.1 };
+  const y = audio.spectralMask(x, rate, [box]);
+  const span = audio.spectralSpan(n, rate, [box]);
+  check(span && span[0] > 0.9 * rate && span[1] < 2.1 * rate, `spectral span ${span}`);
+  const same = (a, b) => a.length === b.length && a.every((v, i) => Object.is(v, b[i]));
+  check(same(y[0].subarray(0, span[0]), x[0].subarray(0, span[0])) && same(y[1].subarray(span[1]), x[1].subarray(span[1])), "spectral mask leaves the rest bit for bit");
+  const amp = (v, hz) => {
+    let re = 0, im = 0;
+    for (let i = 0; i < v.length; i++) { const a = (2 * Math.PI * hz * i) / rate; re += v[i] * Math.cos(a); im += v[i] * Math.sin(a); }
+    return (2 * Math.hypot(re, im)) / v.length;
+  };
+  const mid = (v) => v.subarray(1.25 * rate, 1.75 * rate);
+  check(20 * Math.log10(amp(mid(x[0]), 19000) / amp(mid(y[0]), 19000)) > 40, "spectral mask removes the tone");
+  check(Math.abs(20 * Math.log10(amp(mid(y[1]), 440) / amp(mid(x[1]), 440))) < 0.1, "spectral mask keeps the rest");
+  const part = audio.spectralMask(x, rate, [box], { range: [61740, 70560] });
+  check(part[0].length === 8820 && same(part[1], y[1].subarray(61740, 70560)), "spectral mask range");
+  check(same(audio.spectralMask(x, rate, [])[0], x[0]), "no edits, no change");
+  let msg = "";
+  try { audio.spectralMask(x, rate, [box], { fftSize: 1000 }); } catch (e) { msg = e.message; }
+  check(/FFT size/.test(msg), `bad FFT size: ${msg}`);
+
+  // Spectrograms: a full-scale bin-centred sine reads 0 dB (byte 255); a
+  // streamed build equals the whole one; a span recomputed equals the rebuild.
+  const hz = (100 * rate) / 2048;
+  const s = audio.spectrogram([sine(hz, 1, 1)], rate);
+  check(s.bins === 1025 && s.fftSize === 2048 && s.hop === 512, `spectrogram layout ${s.bins} ${s.fftSize} ${s.hop}`);
+  check(s.data[(s.columns >> 1) * s.bins + 100] === 255, "full-scale sine reads 0 dB");
+  const whole = audio.spectrogram(x, rate, { maxColumns: 100 });
+  const b = audio.spectrogramBuilder({ channels: 2, sampleRate: rate, expectedFrames: n, maxColumns: 100 });
+  for (let i = 0; i < n; i += 7777) b.push([x[0].subarray(i, i + 7777), x[1].subarray(i, i + 7777)]);
+  const streamed = b.result();
+  check(streamed.columns === whole.columns && same(streamed.data, whole.data), "spectrogram streaming");
+  const after = audio.spectrogram(y, rate, { maxColumns: 100 });
+  const patch = b.columns(y, span[0], span[1]);
+  check(patch.columns > 0 && same(patch.data, after.data.subarray(patch.firstColumn * after.bins, (patch.firstColumn + patch.columns) * after.bins)), "spectrogram columns patch");
+  check(!same(patch.data, whole.data.subarray(patch.firstColumn * whole.bins, (patch.firstColumn + patch.columns) * whole.bins)), "the patch shows the edit");
+  b.free();
+}
+
 // Errors are exceptions with a message, and the module keeps working.
 for (const bad of [{ speed: 5 }, { speed: 0 }, { pitch: 9 }, { method: "magic" }]) {
   let msg = "";
@@ -193,6 +239,12 @@ for (const bad of [{ speed: 5 }, { speed: 0 }, { pitch: 9 }, { method: "magic" }
   const t1 = performance.now();
   audio.denoise([l, l], rate, { noise: [0, rate], reduction: 18 });
   console.log(`denoise: 3 min stereo in ${(performance.now() - t1).toFixed(0)} ms`);
+  const t2 = performance.now();
+  audio.spectralMask([l, l], rate, [{ fromFrame: 0, toFrame: n, loHz: 18000, hiHz: 20000, gainDb: -120, feather: 0.2 }]);
+  console.log(`spectral mask: 3 min stereo in ${(performance.now() - t2).toFixed(0)} ms`);
+  const t3 = performance.now();
+  audio.spectrogram([l, l], rate);
+  console.log(`spectrogram: 3 min stereo in ${(performance.now() - t3).toFixed(0)} ms`);
 }
 
 if (failures.length) {
