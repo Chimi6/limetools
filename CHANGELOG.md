@@ -7,6 +7,28 @@ cut from. Every change a user can see adds a line under Unreleased.
 
 ## [Unreleased]
 
+## [table 0.2.0] - 2026-12-22
+
+Two tables brought together, and one summed up. For LimeKit's Data Studio.
+380 KB (151 KB gzipped, 125 KB brotli); budget 385,000. Everything of 0.1.0
+works as before.
+
+### Added
+
+- `joinCheck`: what a join would do, counted before it is done: rows that
+  match, that do not, that have no key, keys that repeat on the other side,
+  and how many more rows would match without regard to case and outer
+  spaces, or with `00123` read as 123.
+- `join`: columns of another table for the rows that match, by one key or
+  several; every row, only those with a match, only those without, or all
+  of both; the first match or a row for each, refused past a limit before
+  it is made.
+- `stack`: other tables' rows under one's own, columns paired by the host,
+  with a column that says where each row is from.
+- `group`: rows, filled cells, exact sums, averages, smallest, largest,
+  different values and unreadable cells for each key, by parts of dates
+  too, and across (a pivot table) with totals taken from the rows.
+
 ## [table 0.1.0] - 2026-12-22
 
 A new module: tables of millions of rows, for LimeKit's Data Studio. 329 KB

@@ -34,6 +34,16 @@ and is left out of sums.
 - **`filter`, `sort`, `distinct`, `ops`, `stats`**: the steps. Sorting is
   stable, blanks last both ways; text sorts by weights the host makes from
   the browser's own collator (letters, accents, case; digits as numbers).
+- **`join::Check`** counts what a join would do and **`join::Join`** does
+  it. Numbers and dates are compared by value, text by its bytes; a blank
+  matches nothing. What only looks the same (case, outer spaces, leading
+  zeros) is counted and shown by example, and matched only when asked.
+  Rows are never multiplied unless `all` is given, and never past a limit.
+- **`join::Stack`** puts tables' rows under another's.
+- **`group::Group`** works out figures for each key. Sums of exact columns
+  are `i128`s and written with the decimals the column has (`349.00` and
+  `1.10` make `350.10`); cells the column's type cannot read are left out
+  and can be counted beside the figures.
 - **`csv::Writer`** writes CSV (byte for byte what was read, when the file
   quoted only where needed or everywhere), JSON with exact numbers, and the
   rows of an Excel worksheet, with number formats that show each number as
@@ -49,6 +59,10 @@ and is left out of sums.
 - **Tables share columns.** Filtering and sorting make a list of row
   numbers, four bytes a row. A step that changes cells shares every chunk
   it did not change.
+- **Joins and groups are hash tables** over the smaller question: the other
+  table's keys, or the different keys. A join that adds no rows shares every
+  column it had and copies only what it brings, values included; one that
+  does add rows copies all columns, so a table keeps one list of rows.
 - **Everything long is a `Job`** that does about a chunk at a time, so the
   caller can answer something else in between, show progress, or stop.
 - **Sorting** is radix for numbers and dates (11 bits a pass, passes where
@@ -91,6 +105,12 @@ files LimeKit tests its side with.
 | join two columns | 57 | 132 | 4 |
 | fill blanks from above | 51 | 77 | 3 |
 | sum | 8 | 10 | 1 |
+| join counted three ways, with 100,000 by email (one run) | 378 | | 24 |
+| join with 100,000 by email, 3 columns (one run) | 72 | | 4 |
+| put a million rows under a million (one run) | 346 | | 3 |
+| group by city: rows, sum, average (one run) | 68 | | 4 |
+| group by email, 981,025 groups (one run) | 158 | | 9 |
+| cities down, 24 months across (one run) | 109 | | 7 |
 | 2,000 windows of 60 rows, sorted | 143 | 318 | – |
 | write CSV, sorted | 1011 | 1495 | – |
 
@@ -102,6 +122,8 @@ guessing, for 10% more bytes: not taken.
 
 - Danish and Norwegian *aa* sorts as *å*, but the made-up sequence *aå*
   does not follow the collator's odd order for it.
+- A grown join copies every column: 8 bytes a row would do with two row
+  lists.
 - No threads. A step's fixed parts (starting a sort, a radix pass's end)
   touch every row at once: about 10 ms a million rows.
 - Text is folded for comparing (`ß` is not `ss`) by Unicode lower case.

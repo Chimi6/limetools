@@ -5,8 +5,22 @@ Update this file in the same commit as the change it describes.
 
 ## Now
 
+- 2026-12-22: **table 0.2.0** (branch `table-join`, not yet released):
+  `join.rs` (`Check`, `Join`, `Stack`) and `group.rs`, for batch 3 of
+  LimeKit's Data Studio.
+  - Tested against plain twins: joins by text, number, date and two keys in
+    each way to compare and to keep, 140,000 rows by 70,000; stacks;
+    groups, date parts and columns across; 40,000 option lists with changed
+    bytes in the smoke test.
+  - Measured (node, a million rows): counted join with 100,000 keys 378 ms,
+    the join 72 ms, group by city 68 ms, by 981,025 emails 158 ms.
+  - Module 380,183 bytes, 150,534 gzipped, 125 KB brotli, budget 385,000:
+    past the 120 KB brotli LimeKit's plan hoped for.
+  - Not in it, though that plan had them in 0.2.0: `readJson`, `compute`
+    (formulas) and `format`.
+
 - 2026-12-22: **table 0.1.0** (`crates/table`, `wasm/table`, branch `table`,
-  not yet released): the engine of LimeKit's Data Studio (its
+  released): the engine of LimeKit's Data Studio (its
   `docs/plans/2026-12-22-data-studio-plan.md`, §5 to §10).
   - Text is kept as read; types are readings beside it. Columns in chunks
     of 65,536 rows (dictionary, plain, or sparse), tables as shared columns

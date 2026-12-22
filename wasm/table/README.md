@@ -1,9 +1,9 @@
 # table in the browser
 
 `table.wasm` opens CSV files of millions of rows inside the visitor's
-browser, finds out what its columns are, and filters, sorts, cleans, sums
-and writes them, without the file leaving the machine. It is 329 KB (111 KB
-brotli, 132 KB gzipped), has no dependencies and no JavaScript beyond
+browser, finds out what its columns are, and filters, sorts, cleans, joins,
+sums and writes them, without the file leaving the machine. It is 380 KB
+(125 KB brotli, 151 KB gzipped), has no dependencies and no JavaScript beyond
 `table.js`. What it promises about your data, how it works and how fast it
 is are in `crates/table/README.md`.
 
@@ -50,6 +50,14 @@ between. `index.html` is a small complete page.
   `dedupe(t, cols, { last, loose })`, `replace(t, cols, find, to, { whole,
   matchCase })`, `trim(t, cols, inner)`, `split(t, col, { by | at, max })`,
   `merge(t, cols, { separator, skipBlank })`, `fill(t, cols, value | null)`.
+- **Two tables:** `joinCheck(t, other, [[here, there]], { loose, numbers },
+  others)` counts what `join(t, other, on, { loose, numbers, keep, all,
+  take, most })` would do; `keep` is `left`, `inner`, `unmatched` or `full`.
+  `stack(t, [{ table, from, label }], { extra, label })` puts rows under
+  `t`'s.
+- **`group(t, { by, across, total, loose, make })`**: `by` and `across` are
+  `{ col, part }`, `make` a list of `{ fn, col }` with `fn` one of `FIGURES`.
+  Groups come in the order they appear: sort them after.
 - **Jobs that answer:** `guess(t, col, { comma, monthFirst, months, blanks,
   pairs })`, `distinct(t, col, { limit })` → a `Distinct` (`count`,
   `blanks`, `read(from, n)`), `characters(t, col)`,
