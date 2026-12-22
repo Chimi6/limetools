@@ -12,6 +12,7 @@
 //!   finding out which reading fits every row.
 //! - [`Table`]: columns in chunks of 65,536 rows, shared between tables, and
 //!   one list of row numbers for the order and the selection.
+//! - [`join`], [`group`]: two tables brought together, and one summed up.
 //! - [`ops`], [`filter`], [`sort`], [`distinct`], [`stats`]: what steps do.
 //!   Everything long is a [`Job`], done a chunk at a time, so the caller can
 //!   answer something else in between or stop.
@@ -25,9 +26,11 @@ pub mod csv;
 pub mod date;
 pub mod distinct;
 pub mod filter;
+pub mod group;
 pub mod guess;
 pub mod hash;
 pub mod job;
+pub mod join;
 pub mod number;
 pub mod ops;
 pub mod read;
