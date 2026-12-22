@@ -89,7 +89,6 @@ impl StandardFont {
             StandardFont::TimesItalic => &tables::TIMES_ITALIC,
             StandardFont::TimesBoldItalic => &tables::TIMES_BOLD_ITALIC,
             StandardFont::Symbol => &tables::SYMBOL_WIDTHS,
-            StandardFont::ZapfDingbats => &tables::ZAPF_DINGBATS_WIDTHS,
             _ => return None,
         })
     }
@@ -138,8 +137,19 @@ impl StandardFont {
             .map(|i| i as u8)
     }
 
+    /// The character a code stands for.
+    #[cfg(feature = "full")]
+    pub(crate) fn decode(self, code: u8) -> Option<char> {
+        char::from_u32(u32::from(self.encoding()[usize::from(code)])).filter(|&c| c != '\0')
+    }
+
     /// The advance of `c` in thousandths of an em.
     pub fn width(self, c: char) -> f64 {
+        if self == StandardFont::ZapfDingbats {
+            let code = self.code(c).unwrap_or(b' ');
+            let at = usize::from(code).saturating_sub(32);
+            return f64::from(DINGBATS.get(at).copied().unwrap_or(0));
+        }
         let Some(widths) = self.widths() else {
             return 600.0;
         };
@@ -152,6 +162,23 @@ impl StandardFont {
         f64::from(found)
     }
 }
+
+/// ZapfDingbats' advances by code from 32 on (its AFM; the shared tables
+/// list them by the glyphs' own numbers, which no text has). 0: no glyph.
+pub(crate) const DINGBATS: [u16; 223] = [
+    278, 974, 961, 974, 980, 719, 789, 790, 791, 690, 960, 939, 549, 855, 911, 933, 911, 945, 974,
+    755, 846, 762, 761, 571, 677, 763, 760, 759, 754, 494, 552, 537, 577, 692, 786, 788, 788, 790,
+    793, 794, 816, 823, 789, 841, 823, 833, 816, 831, 923, 744, 723, 749, 790, 792, 695, 776, 768,
+    792, 759, 707, 708, 682, 701, 826, 815, 789, 789, 707, 687, 696, 689, 786, 787, 713, 791, 785,
+    791, 873, 761, 762, 762, 759, 759, 892, 892, 788, 784, 438, 138, 277, 415, 392, 392, 668, 668,
+    0, 390, 390, 317, 317, 276, 276, 509, 509, 410, 410, 234, 234, 334, 334, 0, 0, 0, 0, 0, 0, 0,
+    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 732, 544, 544, 910, 667, 760, 760, 776, 595, 694, 626, 788,
+    788, 788, 788, 788, 788, 788, 788, 788, 788, 788, 788, 788, 788, 788, 788, 788, 788, 788, 788,
+    788, 788, 788, 788, 788, 788, 788, 788, 788, 788, 788, 788, 788, 788, 788, 788, 788, 788, 788,
+    788, 894, 838, 1016, 458, 748, 924, 748, 918, 927, 928, 928, 834, 873, 828, 924, 924, 917, 930,
+    931, 463, 883, 836, 836, 867, 867, 696, 696, 874, 0, 874, 760, 946, 771, 865, 771, 888, 967,
+    888, 831, 873, 927, 970, 918,
+];
 
 /// A font of a document.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -253,6 +280,16 @@ impl Document {
             ),
         };
         Ok((ascent - if descender { descent } else { 0.0 }) * size / 1000.0)
+    }
+
+    /// Whether the font has a glyph for `c`.
+    #[cfg(feature = "full")]
+    pub(crate) fn font_has(&self, id: FontId, c: char) -> bool {
+        match self.fonts.get(id.0).map(|f| &f.kind) {
+            Some(Kind::Standard(f)) => f.code(c).is_some(),
+            Some(Kind::Embedded(e)) => e.font.glyph(c).is_some_and(|g| g != 0),
+            None => false,
+        }
     }
 
     pub(crate) fn font_number(&self, id: FontId) -> Result<u32, Error> {
@@ -476,6 +513,7 @@ mod tests {
         let width: f64 = "Hello".chars().map(|c| f.width(c)).sum();
         assert_eq!(width, 2278.0);
         assert_eq!(StandardFont::Courier.width('W'), 600.0);
+        assert_eq!(StandardFont::ZapfDingbats.width('✔'), 846.0);
         assert_eq!(f.code('€'), Some(0x80));
         assert_eq!(f.code('é'), Some(0xE9));
         assert_eq!(f.code('日'), None);

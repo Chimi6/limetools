@@ -13,6 +13,12 @@ matters to a browser tool: speed, size, robustness.
   recomputed) for LimeKit's Audio Studio, off its TypeScript; the FFT in
   SIMD128.
 
+- **pdf 0.3.0**: forms read, filled in with real appearances and
+  flattened; fields, links and bookmarks kept when pages are copied,
+  duplicated or removed. For LimeKit's Fill PDF Form and its page tools.
+  Next for it: incremental saves (a filled form that keeps its signatures),
+  shaping for Arabic, Hebrew and Indic text, making new fields.
+
 - **pdf 0.2.0**: a content-stream interpreter, text with glyph positions,
   true redaction (text, image pixels with JPEGs blanked in the DCT domain,
   paths, forms, annotations; scrubbing of metadata) and compression that
@@ -88,7 +94,7 @@ matters to a browser tool: speed, size, robustness.
    present limit, see the crate README); a SIMD build if the locator becomes
    the bottleneck.
 
-- **pdf 0.3**: CCITT fax and JBIG2 decoders so scanned pages under a
+- **pdf 0.4**: CCITT fax and JBIG2 decoders so scanned pages under a
   redaction box are blanked instead of flattened; Type1 to CFF conversion
   and subsetting of embedded fonts in compression (where Ghostscript
   still wins on text-heavy files), JPEG re-quantisation in the DCT domain;

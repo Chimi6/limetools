@@ -7,6 +7,49 @@ cut from. Every change a user can see adds a line under Unreleased.
 
 ## [Unreleased]
 
+## [pdf 0.3.0] - 2026-12-22
+
+Forms: filled in, drawn, flattened, and no longer lost when pages are
+copied; and bookmarks that come along. For LimeKit's Fill PDF Form, Merge,
+Split, Organize and PDF Studio.
+
+### Added
+
+- `form()` (the full build): every field shown on a page with its kind,
+  value, options, flags, places and Tab order; what a script would make of
+  it (never run); XFA, signatures, broken field trees put right.
+- `setField(id, value)`: text, options or a widget to turn on, written
+  into the field and into the appearance of every widget that shows it:
+  the field's font, size (fitted to the box when it says 0), colour,
+  alignment, comb cells, wrapped lines, lists, borders, background and
+  turned text. Characters the form's font lacks (an embedded subset has
+  only some) come from the standard font nearest to it or from
+  `setFormFonts`; what none has is reported, as is text cut off by its box.
+- `drawFields()` and `flattenForm()`: a form as plain page content, with no
+  field, script or value left.
+- `extras()` (both builds): bookmarks, fields, attachments, signatures,
+  scripts, XFA.
+- `copyBookmarks(source, { under })` and `carried()` (both builds).
+
+### Changed
+
+- `copyPages` brings the form fields of the pages: the field tree without
+  the widgets left behind, the form's defaults and fonts, calculation
+  order; a field whose name another document's field has gets a new one
+  (`name (2)`). Signed signatures become pictures of themselves. Named
+  destinations of links become explicit. Pages copied one call at a time
+  keep their links to each other.
+- A page duplicated gets annotations of its own; its fields are one field
+  shown twice. A page removed takes its fields and bookmarks along on save.
+- `pdf-core.wasm` is 516 KB, 214 KB gzipped, 177.5 KB with brotli (was 450,
+  190, 158.5); `pdf.wasm` 958 KB, 379 KB gzipped, 304 KB with brotli (was
+  762, 311, 253). Budgets 540,000 and 1,000,000.
+
+### Fixed
+
+- ZapfDingbats widths (`widthOfTextAtSize`, and text positions in fonts
+  without `/Widths`), which were one width for every glyph.
+
 ## [imagefx 0.3.0] - 2026-12-21
 
 Lossy GIF compression, written from scratch, for LimeKit's GIF Compressor.

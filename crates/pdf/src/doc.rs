@@ -105,7 +105,7 @@ pub struct Document {
     /// Object streams already unpacked.
     unpacked: HashSet<u32>,
     /// What was copied from other documents: (document, number) to ours.
-    copied: HashMap<(u64, u32), u32>,
+    pub(crate) copied: HashMap<(u64, u32), u32>,
     /// Each drawn-on page's overlay content stream.
     pub(crate) overlays: HashMap<u32, u32>,
     /// Pages whose resource dictionaries are their own (copied on write).
@@ -113,6 +113,12 @@ pub struct Document {
     pub(crate) fonts: Vec<crate::font::FontEntry>,
     pub(crate) images: Vec<crate::image::ImageEntry>,
     pub(crate) graphics_states: HashMap<(u32, u32, u8), u32>,
+    /// Form fields and bookmarks of copied and removed pages (`carry`).
+    pub(crate) carry: crate::carry::CarryState,
+    /// Named destinations by name, read when first needed.
+    pub(crate) destinations: Option<Vec<(Vec<u8>, Object)>>,
+    #[cfg(feature = "full")]
+    pub(crate) forms: crate::forms::FormState,
     /// Lookups under way (a /Length that leads back to its stream, an
     /// object stream inside itself).
     depth: u32,
@@ -156,6 +162,10 @@ impl Document {
             fonts: Vec::new(),
             images: Vec::new(),
             graphics_states: HashMap::new(),
+            carry: Default::default(),
+            destinations: None,
+            #[cfg(feature = "full")]
+            forms: Default::default(),
             depth: 0,
         }
     }
@@ -720,8 +730,9 @@ impl Document {
     }
 
     pub fn remove_page(&mut self, index: usize) -> Result<(), Error> {
-        self.page_number(index)?;
+        let page = self.page_number(index)?;
         self.pages.remove(index);
+        self.carry.removed.push(page);
         Ok(())
     }
 
@@ -746,15 +757,20 @@ impl Document {
                 self.clone_page(page)
             });
         }
-        self.pages = pages;
+        let old = std::mem::replace(&mut self.pages, pages);
+        self.carry
+            .removed
+            .extend(old.into_iter().filter(|p| !seen.contains(p)));
         Ok(())
     }
 
     /// A new page object with the same dictionary (content and resources
-    /// shared by reference).
+    /// shared by reference) and annotations of its own.
     fn clone_page(&mut self, page: u32) -> u32 {
         let dictionary = self.dict(page).cloned().unwrap_or_default();
-        self.add(Object::Dictionary(dictionary))
+        let copy = self.add(Object::Dictionary(dictionary));
+        self.own_annotations(copy);
+        copy
     }
 
     /// Duplicates page `index` and inserts the copy at `at`.
@@ -783,7 +799,9 @@ impl Document {
     /// document at `at` (the end when past it). Objects they share, among
     /// themselves or with pages copied earlier from the same document,
     /// are copied once. Links to pages that are not copied are dropped;
-    /// /Parent is rebuilt on save. Returns the new pages' indexes.
+    /// /Parent is rebuilt on save. The form fields shown on the pages come
+    /// along (`carry`); bookmarks with `copy_outline`. Returns the new
+    /// pages' indexes.
     pub fn copy_pages(
         &mut self,
         source: &mut Document,
@@ -806,43 +824,34 @@ impl Document {
         // pages land.
         let mut news = Vec::with_capacity(numbers.len());
         for &n in &numbers {
-            let new = self.reserve();
+            let new = match self.carry.awaiting.remove(&(source.id, n)) {
+                Some(new) => new,
+                None => self.reserve(),
+            };
+            let again = self.copied.contains_key(&(source.id, n));
             self.copied.entry((source.id, n)).or_insert(new);
-            news.push(new);
+            news.push((new, again));
         }
         let mut queue: Vec<(u32, u32)> = Vec::new();
-        for (&n, &new) in numbers.iter().zip(&news) {
+        for (&n, &(new, again)) in numbers.iter().zip(&news) {
+            // The fields first, so that whatever refers to them finds them.
+            let links = if again {
+                Vec::new()
+            } else {
+                self.register_fields(source, n, &mut queue)
+            };
             let mut page = source.dict(n).cloned().unwrap_or_default();
             dict_remove(&mut page, b"Parent");
             let page = self.copy_value(source, &Object::Dictionary(page), &mut queue);
             self.set(new, page);
-            while let Some((from, to)) = queue.pop() {
-                source.load(from);
-                let slot = match source.slots.get(from as usize) {
-                    Some(Slot::Object(object)) => {
-                        let object = object.clone();
-                        Slot::Object(self.copy_value(source, &object, &mut queue))
-                    }
-                    Some(Slot::Stream(stream)) => {
-                        let stream = stream.clone();
-                        let dictionary = match self.copy_value(
-                            source,
-                            &Object::Dictionary(stream.dict),
-                            &mut queue,
-                        ) {
-                            Object::Dictionary(d) => d,
-                            _ => Dictionary::default(),
-                        };
-                        Slot::Stream(Stream {
-                            dict: dictionary,
-                            data: stream.data,
-                        })
-                    }
-                    _ => Slot::Object(Object::Null),
-                };
-                self.slots[to as usize] = slot;
+            self.copy_queue(source, &mut queue);
+            if again {
+                self.own_annotations(new);
+            } else {
+                self.link_fields(source, links, new);
             }
         }
+        let news: Vec<u32> = news.into_iter().map(|(new, _)| new).collect();
         let at = at.min(self.pages.len());
         for (k, &new) in news.iter().enumerate() {
             self.pages.insert(at + k, new);
@@ -850,7 +859,37 @@ impl Document {
         Ok((at..at + news.len()).collect())
     }
 
-    fn copy_value(
+    /// Copies the objects of `source` in the queue, and what they refer to.
+    pub(crate) fn copy_queue(&mut self, source: &mut Document, queue: &mut Vec<(u32, u32)>) {
+        while let Some((from, to)) = queue.pop() {
+            source.load(from);
+            let slot = match source.slots.get(from as usize) {
+                Some(Slot::Object(object)) => {
+                    let object = match object.clone() {
+                        Object::Dictionary(d) => Object::Dictionary(Self::prepare_copy(source, d)),
+                        other => other,
+                    };
+                    Slot::Object(self.copy_value(source, &object, queue))
+                }
+                Some(Slot::Stream(stream)) => {
+                    let stream = stream.clone();
+                    let dictionary =
+                        match self.copy_value(source, &Object::Dictionary(stream.dict), queue) {
+                            Object::Dictionary(d) => d,
+                            _ => Dictionary::default(),
+                        };
+                    Slot::Stream(Stream {
+                        dict: dictionary,
+                        data: stream.data,
+                    })
+                }
+                _ => Slot::Object(Object::Null),
+            };
+            self.slots[to as usize] = slot;
+        }
+    }
+
+    pub(crate) fn copy_value(
         &mut self,
         source: &mut Document,
         value: &Object,
@@ -861,14 +900,28 @@ impl Document {
                 if let Some(&mapped) = self.copied.get(&(source.id, *n)) {
                     return Object::Reference(mapped, 0);
                 }
-                // A page (or page tree node) not being copied: drop the link.
+                // A page not copied (yet): a number it gets if it is, null
+                // otherwise. A page tree node or a field of a page left
+                // behind: dropped.
                 let kind = source
                     .dict(*n)
                     .and_then(|d| d.get(b"Type").and_then(Object::as_name).map(<[u8]>::to_vec));
-                if matches!(kind.as_deref(), Some(b"Page" | b"Pages")) {
-                    return Object::Null;
+                if kind.as_deref() == Some(b"Page") {
+                    let key = (source.id, *n);
+                    let new = match self.carry.awaiting.get(&key) {
+                        Some(&new) => new,
+                        None => {
+                            let new = self.reserve();
+                            self.carry.awaiting.insert(key, new);
+                            new
+                        }
+                    };
+                    return Object::Reference(new, 0);
                 }
-                if !source.exists(*n) {
+                if kind.as_deref() == Some(b"Pages")
+                    || !source.exists(*n)
+                    || Self::is_left_behind(source, *n)
+                {
                     return Object::Null;
                 }
                 let new = self.reserve();

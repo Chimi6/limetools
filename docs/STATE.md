@@ -5,6 +5,26 @@ Update this file in the same commit as the change it describes.
 
 ## Now
 
+- 2026-12-22: **pdf 0.3.0** (branch `pdf-forms`, not yet released): forms
+  and bookmarks.
+  - `carry` (both builds): the field tree rebuilt around copied widgets,
+    names and fonts merged, bookmarks and named destinations; duplicated
+    and removed pages. `forms` and `look` (the full build): reading,
+    setting, drawing, flattening.
+  - Measured: every form of the corpus (184 files with fields, 1,376
+    fields) filled in, saved, copied and flattened (`tests/forms.rs`);
+    `bench/pdf/forms.mjs` and `.py`: pypdf reads back 1,302 of 1,304
+    values, pdftotext finds 786 of 788 on the flattened pages (the other
+    two boxes are one point wide), no field left in any file; 100,000
+    damaged forms without a panic, the slowest 0.5 s.
+  - Core 516,222 bytes, 177.5 KB brotli (was 158.5): `carry` is most of
+    it. Full 958,047 bytes, 304 KB brotli (was 253). Budgets 540,000 and
+    1,000,000.
+  - Known gaps: no incremental save, so a change ends a signature; Arabic,
+    Hebrew and Indic text is not shaped and so reported as missing;
+    fields are not made, only filled; a stream with an `/Identity` crypt
+    filter in an encrypted file is still copied wrongly (as in 0.2).
+
 - 2026-12-21: **imagefx 0.3.0** (branch `imagefx-gif`, not yet released):
   lossy LZW and per-frame palettes of only what changes, for LimeKit's GIF
   Compressor and GIF Splitter.

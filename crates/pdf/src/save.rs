@@ -119,6 +119,7 @@ impl Document {
     /// Writes the document.
     pub fn save(&mut self, options: &SaveOptions) -> Result<Vec<u8>, Error> {
         self.finish_fonts()?;
+        self.settle_removed_pages();
         let tree = self.build_page_tree()?;
         let catalog = self
             .catalog_number()
@@ -159,6 +160,10 @@ impl Document {
                     continue;
                 }
                 if !self.exists(r) {
+                    continue;
+                }
+                // A number kept for something that never came.
+                if matches!(self.slots.get(r as usize), Some(Slot::Object(Object::Null))) {
                     continue;
                 }
                 // A page that is no longer in the document (removed, or

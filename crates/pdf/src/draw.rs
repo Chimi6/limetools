@@ -264,6 +264,13 @@ impl Document {
         key
     }
 
+    /// The page's name for a form XObject, added to its resources.
+    #[cfg(feature = "full")]
+    pub(crate) fn page_object(&mut self, index: usize, object: u32) -> Result<Vec<u8>, Error> {
+        let page = self.page_number(index)?;
+        Ok(self.resource(page, b"XObject", object, b"LtX"))
+    }
+
     /// The page's name for a graphics state with these opacities and
     /// blend mode, or None when they are the defaults.
     fn graphics_state(

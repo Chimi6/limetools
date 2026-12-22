@@ -24,7 +24,9 @@ use pdf::{
     StandardFont,
 };
 #[cfg(feature = "full")]
-use pdf::{CompressOptions, ImageMode, PathMode, RedactOptions};
+use pdf::{
+    CompressOptions, Field, FieldKind, Filled, Form, ImageMode, PathMode, RedactOptions, Widget,
+};
 use std::cell::RefCell;
 
 struct State {
@@ -52,7 +54,7 @@ fn code(error: &Error) -> i32 {
         Error::Unsupported(_) => -3,
         Error::Damaged(_) => -4,
         Error::NoPage(_) => -5,
-        Error::NoFont | Error::NoImage => -6,
+        Error::NoFont | Error::NoImage | Error::NoField => -6,
         Error::Font(_) => -7,
         Error::Image(_) => -8,
     }
@@ -919,6 +921,288 @@ pub extern "C" fn compress(
         out.push(b'}');
         Ok(out.len() as i32)
     })
+}
+
+// ---- what is outside the pages -------------------------------------------------
+
+/// A JSON object of `"key":value` pairs, the values written as given.
+fn json_object(out: &mut Vec<u8>, entries: &[(&str, String)]) {
+    out.push(b'{');
+    for (k, (key, value)) in entries.iter().enumerate() {
+        if k > 0 {
+            out.push(b',');
+        }
+        json_string(out, key);
+        out.push(b':');
+        out.extend_from_slice(value.as_bytes());
+    }
+    out.push(b'}');
+}
+
+fn quoted(text: &str) -> String {
+    let mut out = Vec::with_capacity(text.len() + 2);
+    json_string(&mut out, text);
+    String::from_utf8_lossy(&out).into_owned()
+}
+
+/// `{"bookmarks":n,"fields":n,"attachments":n,"signatures":n,"scripts":bool,"xfa":bool}`.
+#[unsafe(no_mangle)]
+pub extern "C" fn extras(handle: u32) -> i32 {
+    with_doc(handle, |d, _, out| {
+        let e = d.extras();
+        out.clear();
+        json_object(
+            out,
+            &[
+                ("bookmarks", e.bookmarks.to_string()),
+                ("fields", e.fields.to_string()),
+                ("attachments", e.attachments.to_string()),
+                ("signatures", e.signatures.to_string()),
+                ("scripts", e.scripts.to_string()),
+                ("xfa", e.xfa.to_string()),
+            ],
+        );
+        Ok(out.len() as i32)
+    })
+}
+
+/// Copies `source`'s bookmarks to the pages copied into `target`, under a
+/// bookmark named by the input's `len` bytes unless `len` is negative;
+/// how many.
+#[unsafe(no_mangle)]
+pub extern "C" fn copy_bookmarks(target: u32, source: u32, len: i32) -> i32 {
+    STATE.with_borrow_mut(|s| {
+        let under = usize::try_from(len).ok().map(|len| text(&s.input, len));
+        if target == source {
+            return 0;
+        }
+        let Some(mut src) = s.documents.get_mut(source as usize).and_then(Option::take) else {
+            s.error = "no such document".into();
+            return -6;
+        };
+        let added = match s.documents.get_mut(target as usize) {
+            Some(Some(dst)) => dst.copy_outline(&mut src, under.as_deref()) as i32,
+            _ => {
+                s.error = "no such document".into();
+                -6
+            }
+        };
+        s.documents[source as usize] = Some(src);
+        added
+    })
+}
+
+/// What came along with copied pages, as JSON.
+#[unsafe(no_mangle)]
+pub extern "C" fn carried(handle: u32) -> i32 {
+    with_doc(handle, |d, _, out| {
+        let c = d.carried();
+        let renamed: Vec<String> = c
+            .renamed
+            .iter()
+            .map(|(old, new)| format!("[{},{}]", quoted(old), quoted(new)))
+            .collect();
+        out.clear();
+        json_object(
+            out,
+            &[
+                ("fields", c.fields.to_string()),
+                ("renamed", format!("[{}]", renamed.join(","))),
+                ("bookmarks", c.bookmarks.to_string()),
+                ("signatures", c.signatures.to_string()),
+                ("calculations", c.calculations.to_string()),
+                ("scripts", c.scripts.to_string()),
+            ],
+        );
+        Ok(out.len() as i32)
+    })
+}
+
+// ---- forms (the full build) -------------------------------------------------------
+
+#[cfg(feature = "full")]
+fn widget_json(w: &Widget) -> String {
+    let mut out = Vec::new();
+    let mut rect = Vec::new();
+    rect.push(b'[');
+    for (k, v) in w.rect.iter().enumerate() {
+        if k > 0 {
+            rect.push(b',');
+        }
+        pdf::cos::write::write_real(&mut rect, *v);
+    }
+    rect.push(b']');
+    json_object(
+        &mut out,
+        &[
+            ("id", w.id.to_string()),
+            ("page", w.page.to_string()),
+            ("rect", String::from_utf8_lossy(&rect).into_owned()),
+            ("rotation", w.rotation.to_string()),
+            ("state", quoted(&w.state)),
+            ("export", quoted(&w.export)),
+            ("on", w.on.to_string()),
+            ("hidden", w.hidden.to_string()),
+            ("caption", quoted(&w.caption)),
+        ],
+    );
+    String::from_utf8_lossy(&out).into_owned()
+}
+
+#[cfg(feature = "full")]
+fn list_json<T>(items: &[T], item: impl Fn(&T) -> String) -> String {
+    let items: Vec<String> = items.iter().map(item).collect();
+    format!("[{}]", items.join(","))
+}
+
+#[cfg(feature = "full")]
+fn field_json(f: &Field) -> String {
+    let kind = match f.kind {
+        FieldKind::Text => "text",
+        FieldKind::Checkbox => "checkbox",
+        FieldKind::Radio => "radio",
+        FieldKind::Dropdown => "dropdown",
+        FieldKind::List => "list",
+        FieldKind::Button => "button",
+        FieldKind::Signature => "signature",
+    };
+    let mut size = Vec::new();
+    pdf::cos::write::write_real(&mut size, f.size);
+    let mut out = Vec::new();
+    json_object(
+        &mut out,
+        &[
+            ("id", f.id.to_string()),
+            ("name", quoted(&f.name)),
+            ("label", quoted(&f.label)),
+            ("kind", quoted(kind)),
+            ("readOnly", f.read_only.to_string()),
+            ("required", f.required.to_string()),
+            ("multiline", f.multiline.to_string()),
+            ("password", f.password.to_string()),
+            ("comb", f.comb.to_string()),
+            (
+                "maxLength",
+                f.max_length.map_or("null".into(), |n| n.to_string()),
+            ),
+            ("editable", f.editable.to_string()),
+            ("multiple", f.multiple.to_string()),
+            ("alwaysOne", f.always_one.to_string()),
+            ("value", quoted(&f.value)),
+            ("default", quoted(&f.default)),
+            (
+                "options",
+                list_json(&f.options, |(value, label)| {
+                    format!("[{},{}]", quoted(value), quoted(label))
+                }),
+            ),
+            ("selected", list_json(&f.selected, usize::to_string)),
+            ("align", f.align.to_string()),
+            ("size", String::from_utf8_lossy(&size).into_owned()),
+            (
+                "format",
+                f.format.as_ref().map_or("null".into(), |t| {
+                    format!("[{},{}]", quoted(t.kind), quoted(&t.detail))
+                }),
+            ),
+            ("calculated", f.calculated.to_string()),
+            ("checked", f.checked.to_string()),
+            ("widgets", list_json(&f.widgets, widget_json)),
+        ],
+    );
+    String::from_utf8_lossy(&out).into_owned()
+}
+
+/// The form as JSON (see pdf.js, `form`).
+#[cfg(feature = "full")]
+#[unsafe(no_mangle)]
+pub extern "C" fn form(handle: u32) -> i32 {
+    with_doc(handle, |d, _, out| {
+        let f: Form = d.form();
+        out.clear();
+        json_object(
+            out,
+            &[
+                ("fields", list_json(&f.fields, field_json)),
+                ("order", list_json(&f.order, u32::to_string)),
+                ("unplaced", f.unplaced.to_string()),
+                ("xfa", quoted(f.xfa)),
+                ("signatures", f.signatures.to_string()),
+                ("scripts", f.scripts.to_string()),
+            ],
+        );
+        Ok(out.len() as i32)
+    })
+}
+
+#[cfg(feature = "full")]
+fn filled_json(out: &mut Vec<u8>, f: &Filled) -> i32 {
+    out.clear();
+    json_object(
+        out,
+        &[
+            ("missing", quoted(&f.missing)),
+            ("clipped", f.clipped.to_string()),
+        ],
+    );
+    out.len() as i32
+}
+
+/// Types the input's `len` bytes into field `id`; the output says how it
+/// came out: `{"missing":"","clipped":false}`.
+#[cfg(feature = "full")]
+#[unsafe(no_mangle)]
+pub extern "C" fn set_field_text(handle: u32, id: u32, len: usize) -> i32 {
+    with_doc(handle, |d, input, out| {
+        let f = d.set_field_text(id, &text(input, len))?;
+        Ok(filled_json(out, &f))
+    })
+}
+
+/// Chooses the `count` options listed in the input (u32 places).
+#[cfg(feature = "full")]
+#[unsafe(no_mangle)]
+pub extern "C" fn set_field_choice(handle: u32, id: u32, count: usize) -> i32 {
+    with_doc(handle, |d, input, out| {
+        let f = d.set_field_choice(id, &indexes(input, count))?;
+        Ok(filled_json(out, &f))
+    })
+}
+
+/// Turns on the check box or radio button `widget`, or the field off (0).
+#[cfg(feature = "full")]
+#[unsafe(no_mangle)]
+pub extern "C" fn set_field_button(handle: u32, id: u32, widget: u32) -> i32 {
+    with_doc(handle, |d, _, _| {
+        d.set_field_button(id, (widget != 0).then_some(widget))
+            .map(|_| 0)
+    })
+}
+
+/// The `count` fonts listed in the input (u32 ids) for what the form's own
+/// fonts do not have.
+#[cfg(feature = "full")]
+#[unsafe(no_mangle)]
+pub extern "C" fn set_form_fonts(handle: u32, count: usize) -> i32 {
+    with_doc(handle, |d, input, _| {
+        d.set_form_fonts(indexes(input, count).into_iter().map(FontId).collect());
+        Ok(0)
+    })
+}
+
+#[cfg(feature = "full")]
+#[unsafe(no_mangle)]
+pub extern "C" fn draw_fields(handle: u32) -> i32 {
+    with_doc(handle, |d, _, out| {
+        let f = d.draw_fields();
+        Ok(filled_json(out, &f))
+    })
+}
+
+#[cfg(feature = "full")]
+#[unsafe(no_mangle)]
+pub extern "C" fn flatten_form(handle: u32) -> i32 {
+    with_doc(handle, |d, _, _| d.flatten_form().map(|n| n as i32))
 }
 
 #[cfg(test)]

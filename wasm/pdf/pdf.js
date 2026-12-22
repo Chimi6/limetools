@@ -390,6 +390,46 @@ export class PdfDocument {
     return indexes.map((_, k) => first + k);
   }
 
+  /**
+   * After `copyPages`: brings `source`'s bookmarks that lead to a copied
+   * page (and their parents), pointing at the copies. With `under` (a
+   * file's name, say) they go under one bookmark of that name, which is
+   * there even when the source has none. Returns how many were added.
+   */
+  copyBookmarks(source, { under = null } = {}) {
+    if (source.pdf !== this.pdf) throw new PdfError("copyBookmarks: both documents must be open in the same module", "bad-handle");
+    const src = source.handle();
+    const len = under == null ? -1 : this.pdf.text(under);
+    return this.run((e, h) => e.copy_bookmarks(h, src, len));
+  }
+
+  /**
+   * What came along with the pages copied into this document so far:
+   * `{ fields, renamed: [[old, new]], bookmarks, signatures, calculations,
+   * scripts }`: form fields, those given a new name as another document's
+   * had theirs, bookmarks, signatures (now only pictures of themselves),
+   * calculations dropped with a renaming, and whether a source had scripts
+   * of its own that its fields may rely on (never copied).
+   */
+  carried() {
+    return this.json((e, h) => e.carried(h));
+  }
+
+  /**
+   * What the document has outside its pages: `{ bookmarks, fields,
+   * attachments, signatures, scripts, xfa }` (counts; `fields` shown on a
+   * page, `signatures` with a value; `scripts` and `xfa` true or false).
+   */
+  extras() {
+    return this.json((e, h) => e.extras(h));
+  }
+
+  /** Runs a call whose output is JSON. */
+  json(f) {
+    const len = this.run(f);
+    return JSON.parse(decoder.decode(this.pdf.output(len)));
+  }
+
   duplicatePage(index, at = index + 1) {
     return this.run((e, h) => e.duplicate_page(h, index, at));
   }
@@ -636,6 +676,86 @@ export class PdfDocument {
     const flags = (o.recompressStreams === false ? 1 : 0) | (o.mergeDuplicates === false ? 2 : 0) | (o.dropUnused === false ? 4 : 0) | (o.strip === false ? 8 : 0);
     const len = this.run((e, h) => e.compress(h, o.jpegQuality ?? 0, o.maxDpi ?? 0, o.threshold ?? 1.5, flags));
     return JSON.parse(decoder.decode(this.pdf.output(len)));
+  }
+
+  // ---- forms (the full build only) --------------------------------------------------
+
+  /**
+   * The document's form: `{ fields, order, unplaced, xfa, signatures,
+   * scripts }`. A field is `{ id, name, label, kind, readOnly, required,
+   * multiline, password, comb, maxLength, editable, multiple, alwaysOne,
+   * value, default, options: [{ value, label }], selected: [places], align
+   * ("left", "center", "right"), size (points; 0 fits the box), format
+   * (null or { kind, detail }), calculated, checked, widgets }`; `kind` is
+   * "text", "checkbox", "radio", "dropdown", "list", "button" (nothing to
+   * fill in) or "signature"; `format.kind` is "date", "time", "number",
+   * "percent", "special" or "custom": what a script of the form would make
+   * of the value (scripts are never run; `detail` is its arguments as
+   * written, e.g. `"mm/dd/yyyy"`), `calculated` that a script works it out
+   * and `checked` that one checks it. A widget is one place the field is
+   * shown: `{ id, page, rect: { x, y, width, height }, rotation, state,
+   * export, on, hidden, caption }` in the page's user space.
+   *
+   * `order` lists widget ids in the form's Tab order; `unplaced` counts
+   * fields on no page; `xfa` is "none", "beside" (an XFA copy of the
+   * fields, dropped at the first change) or "only" (an XFA form these
+   * fields do not stand for); `signatures` counts signatures (a change
+   * turns them into pictures of themselves).
+   */
+  form() {
+    this.pdf.needFull("form");
+    const form = this.json((e, h) => e.form(h));
+    for (const f of form.fields) {
+      f.options = f.options.map(([value, label]) => ({ value, label }));
+      f.align = ["left", "center", "right"][f.align];
+      f.format = f.format && { kind: f.format[0], detail: f.format[1] };
+      for (const w of f.widgets) w.rect = box(w.rect, 0);
+    }
+    return form;
+  }
+
+  /**
+   * Sets a field's value and draws it wherever the field is shown: text for
+   * a text field (or a dropdown that takes text), `{ options: [places] }`
+   * for a dropdown or list, `{ widget: id }` for a check box or radio
+   * button (`{ widget: null }` turns the field off). Returns `{ missing,
+   * clipped }`: characters no font at hand has (kept in the field, not
+   * drawn), and whether the text is longer than its box.
+   */
+  setField(id, value) {
+    this.pdf.needFull("setField");
+    if (typeof value === "string") {
+      const len = this.pdf.text(value);
+      return this.json((e, h) => e.set_field_text(h, id, len));
+    }
+    if (value && "options" in value) {
+      this.pdf.input(new Uint8Array(new Uint32Array(value.options).buffer));
+      return this.json((e, h) => e.set_field_choice(h, id, value.options.length));
+    }
+    if (value && "widget" in value) {
+      this.run((e, h) => e.set_field_button(h, id, value.widget ?? 0));
+      return { missing: "", clipped: false };
+    }
+    throw new TypeError("setField: text, { options } or { widget }");
+  }
+
+  /** Fonts (`embedFont`) for characters neither the form's own fonts nor the standard ones have, tried in order. */
+  setFormFonts(fonts) {
+    this.pdf.needFull("setFormFonts");
+    this.pdf.input(new Uint8Array(new Uint32Array(fonts.map((f) => f.id)).buffer));
+    this.run((e, h) => e.set_form_fonts(h, fonts.length));
+  }
+
+  /** Draws the fields a form leaves to its viewer to draw, without changing a value (the first `setField` does it too). */
+  drawFields() {
+    this.pdf.needFull("drawFields");
+    return this.json((e, h) => e.draw_fields(h));
+  }
+
+  /** Turns every field into page content as it looks now; no form is left. Returns how many fields there were. */
+  flattenForm() {
+    this.pdf.needFull("flattenForm");
+    return this.run((e, h) => e.flatten_form(h));
   }
 
   /**

@@ -100,9 +100,16 @@ pub struct TextFont {
     /// Codes and widths known, not guessed.
     pub exact: bool,
     pub type3: bool,
+    /// Codes a simple font's encoding does not define; read as Latin-1,
+    /// but nothing says there is a glyph.
+    undefined: Vec<u8>,
 }
 
 impl TextFont {
+    pub(crate) fn defines(&self, code: u8) -> bool {
+        !self.undefined.contains(&code)
+    }
+
     /// Splits a string into codes.
     pub fn codes(&self, bytes: &[u8]) -> Vec<Code> {
         let mut out = Vec::with_capacity(bytes.len());
@@ -190,6 +197,48 @@ impl TextFont {
                 })
             }
         }
+    }
+
+    /// A composite font's characters by its ToUnicode map: each with its
+    /// code and how many bytes that takes.
+    pub(crate) fn mapped(&self) -> Vec<(char, u32, usize)> {
+        let Some(tu) = &self.to_unicode else {
+            return Vec::new();
+        };
+        let one = |text: &str| {
+            let mut chars = text.chars();
+            match (chars.next(), chars.next()) {
+                (Some(c), None) => Some(c),
+                _ => None,
+            }
+        };
+        // Bytes a code takes: checked against how the font reads it back.
+        let length = |code: u32| {
+            (1..=4).find(|&n| {
+                let bytes = code.to_be_bytes();
+                (n == 4 || code >> (8 * n) == 0)
+                    && self.codes(&bytes[4 - n..]).len() == 1
+                    && map_length(&self.map, &bytes[4 - n..]) == n
+            })
+        };
+        let mut out = Vec::new();
+        for (&code, text) in &tu.singles {
+            if let (Some(c), Some(n)) = (one(text), length(code)) {
+                out.push((c, code, n));
+            }
+        }
+        for (lo, hi, _) in &tu.ranges {
+            for code in *lo..=(*hi).min(lo.saturating_add(0xFFFF)) {
+                let mut text = String::new();
+                tu.text(code, &mut text);
+                if let (Some(c), Some(n)) = (one(&text), length(code)) {
+                    out.push((c, code, n));
+                }
+            }
+        }
+        // The same choice every time when two codes show one character.
+        out.sort_unstable();
+        out
     }
 
     /// Appends the text a code stands for (nothing when unknown).
@@ -337,7 +386,14 @@ fn core_widths(base: &str) -> Option<Widths> {
     } else if lower.contains("symbol") {
         &tables::SYMBOL_WIDTHS
     } else if lower.contains("dingbats") {
-        &tables::ZAPF_DINGBATS_WIDTHS
+        return Some(Widths::Simple {
+            first: 32,
+            widths: crate::font::DINGBATS
+                .iter()
+                .map(|&w| f64::from(w))
+                .collect(),
+            missing: 0.0,
+        });
     } else {
         return None;
     };
@@ -655,6 +711,7 @@ impl Document {
             descent: -0.2,
             exact: true,
             type3: subtype == b"Type3",
+            undefined: Vec::new(),
         };
         let descriptor;
         if subtype == b"Type0" {
@@ -836,6 +893,17 @@ impl Document {
                 if let Some(c) = char::from_u32(u32::from(codes[i])).filter(|&c| c as u32 >= 0x20) {
                     slot.push(c);
                 }
+            }
+            // The tables fill the gaps of these encodings with the codes.
+            if codes[0xDC] == 0xDC && codes[0xA4] != 0xA4 {
+                const DEFINED: [u8; 9] = [0xA1, 0xA2, 0xA3, 0xA5, 0xA7, 0xAB, 0xB6, 0xBB, 0xBF];
+                out.undefined = (0x7F..=0xFF)
+                    .filter(|&c| {
+                        codes[usize::from(c)] == u16::from(c)
+                            && !DEFINED.contains(&c)
+                            && !differences.iter().any(|d| d.0 == c)
+                    })
+                    .collect();
             }
             for (code, glyph) in differences {
                 out.encoding[code as usize] = glyph_text(&glyph).unwrap_or_default();

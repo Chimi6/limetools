@@ -19,14 +19,14 @@ that pdf-lib does not have (numbers below).
 
 ## Two builds
 
-- `pdf-core.wasm` (450 KB, 158.5 KB with brotli): open, repair, save,
+- `pdf-core.wasm` (516 KB, 177.5 KB with brotli): open, repair, save,
   page operations, drawing, metadata, encryption.
-- `pdf.wasm` (762 KB, 253 KB with brotli): the core plus page text with
-  positions, redaction, scrubbing and compression.
+- `pdf.wasm` (958 KB, 304 KB with brotli): the core plus page text with
+  positions, redaction, scrubbing, compression and filling in forms.
 
 One `pdf.js` drives both, with the same API: `loadPdf()` loads the core,
 `loadPdf({ full: true })` the full build, each once per page. On the core,
-`pageText`, `findText`, `redactPage`, `scrubText` and `compress` throw a
+`pageText`, `findText`, `redactPage`, `scrubText`, `compress` and the form methods throw a
 `PdfError` with code `needs-full`; `pdf.full` says which build is loaded.
 A document belongs to the module that opened it (`copyPages` between the
 two throws): carry one over with `full.open(doc.save())`.
@@ -103,7 +103,16 @@ document lives inside the module until `close()`.
   document (or of this one, duplicating), returning the new indexes.
   Everything the pages use (fonts, images, forms) comes along, copied once
   however many pages or calls share it; links to pages that are not copied
-  are dropped.
+  are dropped. The form fields shown on the pages come too, still fillable
+  (one whose name another document's field has is renamed, `name (2)`; a
+  signed signature becomes a picture of itself).
+- `copyBookmarks(source, { under })`: after `copyPages`, the bookmarks that
+  lead to copied pages, pointing at the copies; with `under`, below one
+  bookmark of that name. Returns how many.
+- `carried()`: what came along so far: `{ fields, renamed: [[old, new]],
+  bookmarks, signatures, calculations, scripts }`.
+- `extras()`: what a document has outside its pages: `{ bookmarks, fields,
+  attachments, signatures, scripts, xfa }`.
 - Fonts: `embedStandardFont(name)` (one of `STANDARD_FONTS`: Helvetica,
   Times, Courier in four styles, Symbol, ZapfDingbats; text in them is
   Windows-1252, other characters become `?`), `embedFont(bytes, { face })`
@@ -149,6 +158,25 @@ document lives inside the module until `close()`.
   The same document saved twice gives the same bytes (apart from the
   random salts of encryption).
 - `close()` frees the document.
+
+**Forms** (0.3, the full build; `pdf.js` documents every property):
+
+- `form()`: `{ fields, order, unplaced, xfa, signatures, scripts }`. A field
+  has an `id`, `name`, `label`, `kind` (text, checkbox, radio, dropdown,
+  list, button, signature), its value, options and flags, `format` and
+  `calculated` (what its scripts would do: they are never run) and
+  `widgets`, each a place on a page. `order` is the form's Tab order.
+- `setField(id, value)`: text, `{ options: [places] }` or `{ widget: id }`.
+  The value goes into the field and is drawn wherever it is shown. Returns
+  `{ missing, clipped }`: characters no font has, and whether the text is
+  longer than its box.
+- `setFormFonts([font])`: embedded fonts for characters the form's and the
+  standard fonts lack.
+- `drawFields()`: draws what a form leaves to its viewer, changing no value.
+- `flattenForm()`: every field becomes page content; no form is left.
+
+The first change drops an XFA copy of the form and turns signatures into
+pictures of themselves.
 
 **Text, redaction, compression** (0.2):
 
@@ -210,11 +238,11 @@ open at the time are gone.
 
 ## Size and speed
 
-`pdf.wasm` is 762 KB, 311 KB gzipped, 253 KB with brotli (`size-budget` holds it under 790,000 bytes);
-`pdf-core.wasm` is 450 KB, 190 KB gzipped, 158.5 KB with brotli
-(`size-budget-core`: 470,000), as 0.1.0 was: the interpreter, redaction,
-compression and Sublime's JPEG codec are the difference (see
-`crates/pdf/README.md`); `pdf.js` adds 8 KB. pdf-lib 1.17.1 is 525 KB minified,
+`pdf.wasm` is 958 KB, 379 KB gzipped, 304 KB with brotli (`size-budget`
+holds it under 1,000,000 bytes); `pdf-core.wasm` is 516 KB, 214 KB gzipped,
+177.5 KB with brotli (`size-budget-core`: 540,000): the interpreter,
+redaction, compression, forms and Sublime's JPEG codec are the difference (see
+`crates/pdf/README.md`); `pdf.js` adds 10 KB. pdf-lib 1.17.1 is 525 KB minified,
 166 KB with brotli (161.6 KB as LimeKit's bundler splits it with pako),
 without encryption, object streams, or any font beyond the standard 14
 (which needs @pdf-lib/fontkit, another 700 KB).

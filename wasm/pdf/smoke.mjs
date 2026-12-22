@@ -220,6 +220,55 @@ async function smoke(pdf, label) {
     for (const d of [doc, big, strong, lossless]) d.close();
 }
 
+  // Forms: a hand-written file with a text field, a check box and a
+  // dropdown; copied twice into one document, with bookmarks; filled in
+  // and flattened (the full build).
+  {
+    const bodies = [
+      "<</Type/Catalog/Pages 2 0 R/AcroForm<</Fields[5 0 R 6 0 R 7 0 R]/DA(/Helv 0 Tf 0 g)/DR<</Font<</Helv 4 0 R>>>>>>/Outlines 8 0 R>>",
+      "<</Type/Pages/Kids[3 0 R]/Count 1>>",
+      "<</Type/Page/Parent 2 0 R/MediaBox[0 0 200 200]/Resources<<>>/Annots[5 0 R 6 0 R 7 0 R]>>",
+      "<</Type/Font/Subtype/Type1/BaseFont/Helvetica/Encoding/WinAnsiEncoding>>",
+      "<</Subtype/Widget/FT/Tx/T(name)/Rect[10 150 110 170]>>",
+      "<</Subtype/Widget/FT/Btn/T(ok)/Rect[10 120 20 130]>>",
+      "<</Subtype/Widget/FT/Ch/Ff 131072/T(pick)/Opt[[(a)(First)][(b)(Second)]]/Rect[10 90 110 110]>>",
+      "<</First 9 0 R/Last 9 0 R/Count 1>>",
+      "<</Title(Top)/Parent 8 0 R/Dest[3 0 R/Fit]>>",
+    ];
+    let file = "%PDF-1.7\n";
+    const at = bodies.map((b, i) => { const o = file.length; file += `${i + 1} 0 obj\n${b}\nendobj\n`; return o; });
+    const xref = file.length;
+    file += `xref\n0 ${bodies.length + 1}\n0000000000 65535 f \n${at.map((o) => `${String(o).padStart(10, "0")} 00000 n \n`).join("")}trailer\n<</Size ${bodies.length + 1}/Root 1 0 R>>\nstartxref\n${xref}\n%%EOF\n`;
+    const bytes = new TextEncoder().encode(file);
+    const one = pdf.open(bytes), two = pdf.open(bytes);
+    check(JSON.stringify(one.extras()) === '{"bookmarks":1,"fields":3,"attachments":0,"signatures":0,"scripts":false,"xfa":false}', `extras ${JSON.stringify(one.extras())}`);
+    const both = pdf.create();
+    both.copyPages(one, [0]);
+    both.copyPages(two, [0]);
+    check(both.copyBookmarks(one) === 1 && both.copyBookmarks(two, { under: "Zwei.pdf" }) === 2, "copyBookmarks");
+    const carried = both.carried();
+    check(carried.fields === 6 && carried.bookmarks === 3 && carried.renamed[0].join() === "name,name (2)", `carried ${JSON.stringify(carried)}`);
+    if (pdf.full) {
+      const back = pdf.open(both.save());
+      const form = back.form();
+      check(form.fields.length === 6 && form.order.length === 6 && form.xfa === "none", `form ${form.fields.length}`);
+      const f = (name) => back.form().fields.find((x) => x.name === name);
+      check(f("name (2)").widgets[0].page === 1 && f("name").widgets[0].rect.width === 100, "widgets");
+      check(back.setField(f("name").id, "Ada 😀").missing === "😀", "missing characters");
+      check(back.setField(f("name").id, "Ada").missing === "", "setField text");
+      back.setField(f("pick").id, { options: [1] });
+      back.setField(f("ok").id, { widget: f("ok").widgets[0].id });
+      check(f("pick").value === "Second" && f("ok").widgets[0].on, "choice and check box");
+      check(back.flattenForm() === 6 && back.form().fields.length === 0 && back.extras().fields === 0, "flattenForm");
+      const flat = back.pageText(0).text;
+      check(flat.includes("Ada") && flat.includes("Second") && flat.includes("✔"), `flattened ${JSON.stringify(flat)}`);
+      back.close();
+    } else {
+      throwsCode(() => both.form(), "needs-full", "form on the core");
+    }
+    for (const d of [one, two, both]) d.close();
+  }
+
   // Errors.
   throwsCode(() => pdf.open(new Uint8Array([1, 2, 3])), "not-pdf", "not a PDF");
   throwsCode(() => a.setRotation(9, 90), "no-page", "page out of range");

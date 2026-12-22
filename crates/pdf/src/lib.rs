@@ -8,9 +8,11 @@
 //! AES-256. From 0.2: page text with each glyph's position
 //! (`Document::page_text`), true redaction (`Document::redact_page`),
 //! metadata scrubbing (`Document::scrub_text`) and compression that keeps
-//! pages as pages (`Document::compress`).
+//! pages as pages (`Document::compress`). From 0.3: form fields and
+//! bookmarks that come along with copied pages, and filling in and
+//! flattening forms (`Document::form`).
 //!
-//! The four content features (text, redaction, scrubbing, compression)
+//! The content features (text, redaction, scrubbing, compression, forms)
 //! are the default feature `full`; without it the crate is the core:
 //! everything else above, with neither the content interpreter nor a
 //! JPEG codec.
@@ -29,6 +31,7 @@
 //! assert_eq!(again.page_count(), 1);
 //! ```
 
+mod carry;
 #[cfg(feature = "full")]
 pub mod compress;
 #[cfg(feature = "full")]
@@ -40,12 +43,16 @@ mod draw;
 mod font;
 #[cfg(feature = "full")]
 mod fonts;
+#[cfg(feature = "full")]
+mod forms;
 pub mod geom;
 mod image;
 #[cfg(feature = "full")]
 mod interp;
 #[cfg(feature = "full")]
 mod jpeg;
+#[cfg(feature = "full")]
+mod look;
 #[cfg(feature = "full")]
 mod raster;
 #[cfg(feature = "full")]
@@ -57,12 +64,15 @@ mod svg;
 #[cfg(feature = "full")]
 mod text;
 
+pub use carry::{Carried, Extras};
 #[cfg(feature = "full")]
 pub use compress::{CompressOptions, CompressReport};
 pub use crypt::{Permissions, Security};
 pub use doc::{Data, Document, PageInfo, Stream, decode_text, encode_text, normalize_rotation};
 pub use draw::{Blend, Color, Paint};
 pub use font::{FontId, StandardFont};
+#[cfg(feature = "full")]
+pub use forms::{Field, FieldKind, Filled, Form, Format, Widget};
 pub use image::ImageId;
 #[cfg(feature = "full")]
 pub use redact::{GLYPH_INSET, ImageMode, PathMode, RedactOptions, RedactReport};
@@ -85,6 +95,8 @@ pub enum Error {
     NoPage(usize),
     NoFont,
     NoImage,
+    /// No form field with this id.
+    NoField,
     Font(String),
     Image(String),
 }
@@ -99,6 +111,7 @@ impl std::fmt::Display for Error {
             Error::NoPage(i) => write!(f, "there is no page {}", i + 1),
             Error::NoFont => f.write_str("no such font"),
             Error::NoImage => f.write_str("no such image"),
+            Error::NoField => f.write_str("no such form field"),
             Error::Font(what) => write!(f, "font: {what}"),
             Error::Image(what) => write!(f, "image: {what}"),
         }
@@ -116,7 +129,7 @@ impl Error {
             Error::Unsupported(_) => "unsupported",
             Error::Damaged(_) => "damaged",
             Error::NoPage(_) => "no-page",
-            Error::NoFont | Error::NoImage => "bad-handle",
+            Error::NoFont | Error::NoImage | Error::NoField => "bad-handle",
             Error::Font(_) => "font",
             Error::Image(_) => "image",
         }

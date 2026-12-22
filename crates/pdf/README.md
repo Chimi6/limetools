@@ -141,6 +141,40 @@ images stay lossless; unlike qpdf, images are resampled.
   no operator names are dropped; thumbnails and `PieceInfo` go. Every
   change is kept only when it is smaller.
 
+## Forms and bookmarks (0.3)
+
+- **Copying** (`carry`, both builds): before a page is copied its widgets
+  are registered with the chain of fields above them, so that every
+  reference to them lands; the chain is then rebuilt without the widgets
+  of other pages. The form's default appearance and alignment move down to
+  the fields, their fonts into the target's `DR` (one that differs under a
+  taken name is renamed, and the `DA` strings with it). Names are kept
+  unique by document. The options of a radio group go by its widgets'
+  places and are rebuilt with them. A calculation that names renamed fields
+  would add up another document's: it is dropped and counted.
+- **Reading** (`forms`): the tree is put right first (widgets on a page no
+  field lists, `Parent` against `Kids`, loops, direct dictionaries). Fields
+  of one name are one field.
+- **Appearances** (`look`): drawn for every widget of a changed field. A
+  form font is used only for characters it surely has: the encoding for
+  fonts that are not embedded, the program's character map or `CharSet` for
+  embedded ones, the ToUnicode map for composite ones.
+- **The first change** drops the XFA copy, `NeedAppearances` (every field is
+  drawn here instead) and the reader rights, and turns signatures into
+  stamps that look the same: a full rewrite cannot keep them valid.
+- **Flattening** paints each widget's appearance on its page (§12.5.5) and
+  blanks every widget and field object, so that nothing (the structure tree,
+  an action) leads to a value.
+
+Studied for it: ISO 32000-1 §12.7, pdf.js's `annotation.js`, PDFBox's
+`AppearanceGeneratorHelper`, pdf-lib's `appearances.ts`.
+
+Checked by `tests/carry.rs`, `tests/forms.rs` (fixtures, the corpus, a
+fuzzer: `PDF_FUZZ=100000`), and by other programs with `bench/pdf/forms.mjs`
+and `forms.py`: pypdf read back 1,302 of 1,304 values of the corpus's 183
+forms, `pdftotext` found 786 of 788 on the flattened pages (two boxes are a
+point wide).
+
 ## Design
 
 - **Lazy loading.** Opening reads the cross references and the page tree
@@ -267,8 +301,9 @@ against 3.0 MB: garbage dropped and content deflated).
 ## Size
 
 Two builds (feature `full`, the default, and without it): the core,
-450 KB, 190 KB gzipped, 158.5 KB with brotli, the size of 0.1.0, for
-everything that does not read page content; and the full build. Without
+516 KB, 214 KB gzipped, 177.5 KB with brotli (0.2.1: 450, 190, 158.5; the
+rest is `carry`), for everything that does not read page content; and the
+full build, 958 KB, 379 KB gzipped, 304 KB with brotli. Without
 `full` the content interpreter, the font model, redaction, scrubbing,
 compression and the JPEG codec are not compiled: the core decodes no
 images (a JPEG is embedded as it is, `jpeg_info` reads its header) and
@@ -293,7 +328,9 @@ the speed in 0.1, so the workspace's `"s"` stays.
   DCT domain (smaller JPEGs without decoding), 1-bit images to CCITT G4.
 - Redaction: removing glyphs from embedded font subsets (MuPDF does not
   either), Japanese text without a ToUnicode map.
-- Incremental saves, linearisation, forms, annotations beyond copying.
+- Incremental saves (a filled form that keeps its signatures),
+  linearisation, new form fields, shaping for Arabic, Hebrew and Indic
+  text in fields, annotations beyond copying.
 - Sublime's parser refuses a few damaged files pdf.js opens (a page
   dictionary with a stray parenthesis is now caught by the lenient retry;
   others remain): reported to Sublime.
