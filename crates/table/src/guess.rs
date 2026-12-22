@@ -114,6 +114,9 @@ pub struct Guess {
     pub why: Why,
     /// Two readings fit and differ.
     pub ask: bool,
+    /// The cells themselves settle the decimal mark, or the order of day
+    /// and month: evidence for the file's other columns.
+    pub sure: bool,
     pub example: Vec<u8>,
     pub mark: u8,
     pub group: u8,
@@ -147,12 +150,13 @@ impl Guess {
             _ => "mdy",
         };
         let mut o = format!(
-            "{{\"kind\":\"{}\",\"near\":\"{}\",\"misfits\":{},\"why\":\"{}\",\"ask\":{},\"mark\":{},\"group\":{},\"percent\":{},\"order\":\"{order}\",\"offset\":{},\"filled\":{},\"look\":{{\"sep\":{},\"shortYear\":{},\"names\":{},\"padded\":{},\"time\":{},\"seconds\":{},\"half\":{},\"tee\":{}}},\"example\":",
+            "{{\"kind\":\"{}\",\"near\":\"{}\",\"misfits\":{},\"why\":\"{}\",\"ask\":{},\"sure\":{},\"mark\":{},\"group\":{},\"percent\":{},\"order\":\"{order}\",\"offset\":{},\"filled\":{},\"look\":{{\"sep\":{},\"shortYear\":{},\"names\":{},\"padded\":{},\"time\":{},\"seconds\":{},\"half\":{},\"tee\":{}}},\"example\":",
             kind_name(self.kind),
             kind_name(self.near),
             self.misfits,
             self.why.name(),
             self.ask,
+            self.sure,
             self.mark,
             self.group,
             self.percent,
@@ -393,6 +397,7 @@ impl Evidence {
             misfits: 0,
             why: Why::None,
             ask: false,
+            sure: false,
             example: Vec::new(),
             mark: b'.',
             group: 0,
@@ -448,6 +453,7 @@ impl Evidence {
             if g.why == Why::None {
                 g.kind = g.near;
                 g.ask = both && !self.dated.is_empty();
+                g.sure = matches!(self.orders, 2 | 4);
                 g.example = self.dated;
             }
         } else if self.numbers > 0 && self.codes > 0 && nearly(self.numbers + self.codes) {
@@ -486,6 +492,7 @@ impl Evidence {
             if g.why == Why::None {
                 g.kind = Kind::Number;
                 g.ask = p != 0 && c != 0 && !self.marked.is_empty();
+                g.sure = (p != 0) != (c != 0);
                 g.example = self.marked;
             }
         } else if self.codes > 0 && nearly(self.codes) {

@@ -1,8 +1,8 @@
 # Columns and what they are read as. The same file is in LimeKit (src/lib/data/fixtures) and both sides test it.
 # name, hints (comma, month), fields of the guess, cells split by ¦ (∅ missing)
-plain numbers	-	kind=number ask=false mark=. group=none	1¦2¦30
+plain numbers	-	kind=number ask=false sure=false mark=. group=none	1¦2¦30
 decimal point	-	kind=number ask=false mark=. group=none	1.5¦2¦30.25
-decimal comma	-	kind=number ask=false mark=, group=none	1,5¦2¦30,25
+decimal comma	-	kind=number ask=false sure=true mark=, group=none	1,5¦2¦30,25
 english groups	-	kind=number ask=false mark=. group=,	1,234.56¦7¦1,234,567
 german groups	-	kind=number ask=false mark=, group=.	1.234,56¦7
 swedish groups, no-break space	-	kind=number ask=false mark=, group=space	1 234,5¦7
@@ -37,9 +37,9 @@ NA is a country	-	kind=text	SE¦NA¦NO
 one bad cell in twenty	-	kind=text near=number why=nearly misfits=1	1¦1¦1¦1¦1¦1¦1¦1¦1¦1¦1¦1¦1¦1¦1¦1¦1¦1¦1¦1¦x
 one bad cell in three	-	kind=text near=text	1¦2¦x
 iso dates	-	kind=date order=ymd ask=false	2026-03-04¦2026-12-31
-day first	-	kind=date order=dmy ask=false	03/04/2026¦31/12/2026
+day first	-	kind=date order=dmy ask=false sure=true	03/04/2026¦31/12/2026
 month first	-	kind=date order=mdy ask=false	03/04/2026¦12/31/2026
-either way asks	-	kind=date order=dmy ask=true example=03/04/2026	03/04/2026¦05/06/2026
+either way asks	-	kind=date order=dmy ask=true sure=false example=03/04/2026	03/04/2026¦05/06/2026
 either way with a month hint	month	kind=date order=mdy ask=true	03/04/2026¦05/06/2026
 same day and month does not ask	-	kind=date ask=false	04/04/2026¦05/05/2026
 both orders	-	kind=text near=date why=mixed-order	31/12/2026¦12/31/2026
