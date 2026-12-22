@@ -2,7 +2,7 @@
 
 `table.wasm` opens CSV files of millions of rows inside the visitor's
 browser, finds out what its columns are, and filters, sorts, cleans, sums
-and writes them, without the file leaving the machine. It is 329 KB (112 KB
+and writes them, without the file leaving the machine. It is 329 KB (111 KB
 brotli, 132 KB gzipped), has no dependencies and no JavaScript beyond
 `table.js`. What it promises about your data, how it works and how fast it
 is are in `crates/table/README.md`.
