@@ -84,11 +84,11 @@ dependencies = [
 
 [[package]]
 name = "limetools-table"
-version = "0.1.0"
+version = "0.2.0"
 
 [[package]]
 name = "limetools-table-wasm"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "limetools-table",
 ]

@@ -107,6 +107,49 @@ check(written(m.writeJson(m.pick(typed, [0, 2, 3]), { lines: true, keys: ["i", "
   check(cells(m.run(m.sort(w, [{ col: 0, weights }]))).flat(), ["ab", "AB", "b", "item 2", "item 10", "zoo", "öl"], "weights");
 }
 
+// Two tables: what looks alike is counted, never matched unasked.
+const from = (text) => { const r = m.readCsv(); r.feed(enc.encode(text), true); return r.finish(); };
+{
+  const orders = from("sku,qty\n00123,2\nab ,1\n123,3\n,1\nQ,1\n"), prices = from("code,price\n123,1.10\nAB,2.25\nQ,3\nQ,4\n");
+  const said = m.run(m.joinCheck(orders, prices, [[0, 0]], {}, [{ loose: true }, { numbers: true }]));
+  check([said.rows, said.matched, said.blank, said.pairs, said.repeats, said.most, said.unmet, said.others.map((o) => o.more)], [5, 2, 1, 3, 1, 2, 1, [1, 1]], "join, counted");
+  check(cells(m.run(m.join(orders, prices, [[0, 0]], { loose: true, numbers: true, take: [1] }))).map((r) => r[2]), ["1.10", "2.25", "1.10", null, "3"], "join");
+  check(m.run(m.join(orders, prices, [[0, 0]], { all: true, take: [1] })).rows, 6, "a row for each match");
+  threw(() => m.run(m.join(orders, prices, [[0, 0]], { all: true, take: [1], most: 5 })), "too-large");
+  threw(() => m.run(m.join(orders, prices, [[0, 0]], { take: [2] })), "bad-options");
+  check(cells(m.run(m.join(orders, prices, [[0, 0]], { keep: "full", take: [1] }))).at(-1), ["AB", null, "2.25"], "full join");
+  check(cells(m.run(m.stack(orders, [{ table: prices, from: [0, null, 1], label: "p" }], { extra: 1, label: "o" }))).slice(4, 6), [["Q", "1", null, "o"], ["123", null, "1.10", "p"]], "stack");
+}
+{
+  let g = from("when,who,price\n2026-01-31,a,0.10\n2026-01-02,a,0.20\n2026-02-01,b,n/a\n2025-12-31,a,1.05\n");
+  g = m.run(m.readAs(m.run(m.readAs(g, 2, { kind: "number" })), 0, { kind: "date" }));
+  check(cells(m.run(m.group(g, { by: [{ col: 0, part: "month" }], make: [{ fn: "sum", col: 2 }, { fn: "rows" }, { fn: "unread", col: 2 }] }))), [["2026-01", "0.30", "2", "0"], ["2026-02", null, "1", "1"], ["2025-12", "1.05", "1", "0"]], "group");
+  check(cells(m.run(m.group(g, { by: [{ col: 1 }], across: { col: 0, part: "year" }, total: true, make: [{ fn: "sum", col: 2 }] }))), [["a", "0.30", "1.05", "1.35"], ["b", null, null, null]], "pivot");
+  threw(() => m.run(m.group(g, { by: [], make: [{ fn: "sum", col: 1 }] })), "bad-options");
+}
+// Options made of noise: refused or done, never a trap.
+{
+  let seed = 9;
+  const next = () => (seed = (Math.imul(seed, 1103515245) + 12345) >>> 0) >>> 8;
+  let done = 0;
+  // Good options first, then a few bytes of them changed.
+  const good = [];
+  const real = m.job;
+  m.job = (kind, _t, w) => { good.push([kind, w.done().slice()]); return null; };
+  m.joinCheck(typed, t, [[0, 1], [3, 3]], {}, [{ loose: true }]);
+  m.join(typed, t, [[1, 1]], { take: [1, 2], keep: "full", all: true, most: 1000 });
+  m.stack(typed, [{ table: t, from: [1, null, 0, 3, 4, 2], label: "x" }], { extra: 1, label: "y" });
+  m.group(typed, { by: [{ col: 2, part: "week" }], across: { col: 1 }, total: true, make: [{ fn: "average", col: 3 }, { fn: "different", col: 0 }] });
+  delete m.job;
+  check(m.job === real, true, "the real job");
+  for (let i = 0; i < 40_000; i++) {
+    const [kind, from] = good[i % good.length], b = from.slice(0, next() % 9 ? undefined : next() % from.length);
+    for (let k = next() % 4; k > 0 && b.length; k--) b[next() % b.length] = next() % 3 ? next() % 6 : next();
+    try { m.run(m.job(kind, typed, { done: () => b })).free?.(); done++; } catch (e) { if (m.dead || !e.code) { failures.push(`noise: ${kind} [${b}] ${e}`); break; } }
+  }
+  if (done < 5000) failures.push(`only ${done} of the noisy jobs ran`);
+}
+
 threw(() => m.run(m.filter(t, new Uint8Array([9]))), "bad-program");
 threw(() => m.pick(t, [99]), "bad-options");
 threw(() => m.readCsv({ separator: "\n" }), "bad-options");
@@ -120,6 +163,10 @@ threw(() => m.readCsv({ separator: "\n" }), "bad-options");
     j.step();
     j.cancel();
     m.run(m.trim(t, [1])).free();
+    const k = m.join(typed, t, [[0, 0]], { take: [1] });
+    k.step();
+    k.cancel();
+    m.run(m.group(typed, { by: [{ col: 1 }], make: [{ fn: "sum", col: 3 }] })).free();
     const r = m.readCsv();
     r.feed(enc.encode("a\n1\n"), false);
     r.free();

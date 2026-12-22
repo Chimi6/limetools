@@ -54,6 +54,15 @@ if (col("total") >= 0) {
   time("split emails", () => run(m.split(typed, email, { by: "@", max: 2 }))).free();
   time("join two columns", () => run(m.merge(typed, [customer, city], { separator: ", " }))).free();
   time("fill blanks from above", () => run(m.fill(typed, [col("note")], null))).free();
+  // A hundred thousand customers looked up by email, and a small list by city.
+  const people = m.slice(run(m.dedupe(typed, [email])), 0, 100_000);
+  console.log(time("join, counted: 100,000 by email", () => run(m.joinCheck(typed, people, [[email, email]], {}, [{ loose: true }, { numbers: true }]))));
+  time("join: 100,000 by email, 3 columns", () => run(m.join(typed, people, [[email, email]], { take: [customer, city, total] }))).free();
+  time("join by number", () => run(m.join(typed, people, [[total, total]], { take: [city] }))).free();
+  time("stack: the same rows again", () => run(m.stack(typed, [{ table: typed, from: names.map((_, i) => i), label: "b" }], { label: "a" }))).free();
+  time("group by city: rows, sum, average", () => run(m.group(typed, { by: [{ col: city }], make: [{ fn: "rows" }, { fn: "sum", col: total }, { fn: "average", col: total }] }))).free();
+  time("group by email: sum", () => run(m.group(typed, { by: [{ col: email }], make: [{ fn: "sum", col: total }] }))).free();
+  time("months across, cities down", () => run(m.group(typed, { by: [{ col: city }], across: { col: col("date"), part: "month" }, total: true, make: [{ fn: "sum", col: total }] }))).free();
   console.log(time("sum", () => run(m.stats(typed, total))));
   time("2,000 windows of 60 rows, sorted", () => { for (let i = 0; i < 2000; i++) m.window(s, names.map((_, c) => c), (i * 499) % s.rows, 60); });
   time("write CSV, sorted", () => { const w = m.writeCsv(s, { header: names, crlf: true }); let n = 0; for (let p; (p = w.next());) n += p.length; w.free(); return n; });

@@ -25,6 +25,10 @@
 const CODES = ["", "bad-handle", "bad-options", "bad-program", "too-large", "no-memory"];
 const KINDS = ["text", "number", "date", "datetime", "bool"];
 const ORDERS = ["ymd", "dmy", "mdy", "excel1900", "excel1904"];
+const KEEP = ["left", "inner", "unmatched", "full"];
+const PARTS = ["all", "year", "quarter", "month", "week", "day"];
+/** What `group` can work out: rows, filled cells, …, cells the type can't read. */
+export const FIGURES = ["rows", "filled", "sum", "average", "least", "most", "different", "unread"];
 const ALL = 0xffffffff;
 
 /** Flags in a window's cell heads; the length is in the bits below. */
@@ -86,6 +90,8 @@ class Wire {
   }
   list(l) { this.u32(l.length); for (const s of l) this.text(s); return this; }
   u32s(l) { this.u32(l.length); this.room(l.length * 4); for (const x of l) this.u32(x); return this; }
+  pairs(l) { this.u32(l.length); for (const [a, b] of l) this.u32(a).u32(b); return this; }
+  like(...l) { for (const x of l) this.u8((x.loose ? 1 : 0) | (x.numbers ? 2 : 0)); return this; }
   done() { return this.b.subarray(0, this.n); }
 }
 
@@ -299,6 +305,69 @@ export class TableModule {
 
   /** How many cells a spreadsheet could take for formulas in a CSV. */
   formulas(table) { return this.job(16, table); }
+
+  /**
+   * What a join would do, before it is done: `{ rows, matched, blank, pairs,
+   * repeats, most, unmet, repeatAt, missAt, others }`. `on`: pairs of
+   * columns, here and there; `like`: `{ loose, numbers }`; `others`: other
+   * ways to compare, each answered with how many more rows it would match
+   * and the places of some.
+   */
+  joinCheck(table, other, on, like = {}, others = []) {
+    return this.job(17, table, new Wire().u32(other.handle()).pairs(on).u32(1 + others.length).like(like, ...others));
+  }
+
+  /**
+   * Columns `take` of `other`, at the end, for the rows that match. `keep`:
+   * "left", "inner", "unmatched" or "full"; `all`: a row for each match, not
+   * only the first; past `most` rows it is refused ("too-large").
+   */
+  join(table, other, on, o = {}) {
+    const keep = KEEP.indexOf(o.keep ?? "left");
+    if (keep < 0) throw new TableError("bad-options", `cannot keep ${o.keep}`);
+    const w = new Wire().u32(other.handle()).pairs(on).like(o).u8(keep).u8(!!o.all).u32(Math.min(o.most ?? ALL, ALL)).u32s(o.take ?? []);
+    return this.job(18, table, w);
+  }
+
+  /**
+   * Other tables' rows under this one's, whose rows keep their ids. `under`:
+   * `{ table, from, label }`, `from` naming its column for each of the
+   * result's (null for none); `extra`: how many new columns those have;
+   * `label`: what a last column says of the rows here.
+   */
+  stack(table, under, o = {}) {
+    const w = new Wire().u32(o.extra ?? 0).u8(o.label != null);
+    if (o.label != null) w.text(o.label);
+    w.u32(under.length);
+    for (const u of under) w.u32(u.table.handle()).text(u.label ?? "").u32s(u.from.map((c) => (c == null ? 0 : c + 1)));
+    return this.job(19, table, w);
+  }
+
+  /**
+   * One row for each different key. `by` and `across`: `{ col, part }`,
+   * where `part` of a date is "year", "quarter", "month", "week" or "day";
+   * `make`: `{ fn, col }`, one of FIGURES. Keys come in the order they
+   * appear. With `across` each figure has a column for each of its values,
+   * and with `total` one over all.
+   */
+  group(table, o) {
+    const key = (k) => {
+      const p = PARTS.indexOf(k.part ?? "all");
+      if (p < 0) throw new TableError("bad-options", `no part ${k.part}`);
+      w.u32(k.col).u8(p);
+    };
+    const w = new Wire().u32(o.by.length);
+    o.by.forEach(key);
+    w.u8(!!o.across);
+    if (o.across) key(o.across);
+    w.u8(!!o.total).u32(o.make.length);
+    for (const m of o.make) {
+      const f = FIGURES.indexOf(m.fn);
+      if (f < 0) throw new TableError("bad-options", `no figure ${m.fn}`);
+      w.u8(f).u32(m.col ?? 0);
+    }
+    return this.job(20, table, w);
+  }
 
   /** These columns, in this order. */
   pick(table, cols) { return new Table(this, this.call("table_pick", table.handle(), this.put(new Wire().u32s(cols).done()))); }

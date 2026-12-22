@@ -22,7 +22,9 @@ use std::rc::Rc;
 use table::csv::{CsvOptions, CsvOut, JsonOut, Reader, SheetOut, Writer, sniff as sniff_csv};
 use table::distinct::{Characters, Distinct, DistinctWork};
 use table::filter::Filter;
+use table::group::{Figure, Group, Part};
 use table::guess::{GuessWork, Hints};
+use table::join::{Check, Join, Keep, Like, Stack, Under};
 use table::ops::{self, Change, Cut, Dedupe, Edit, FillDown, Find, Formulas, Merge, Split};
 use table::read::ReadAs;
 use table::sort::{Key, Sort, Weights};
@@ -317,6 +319,12 @@ fn usizes(v: Vec<u32>) -> Vec<usize> {
     v.into_iter().map(|x| x as usize).collect()
 }
 
+fn pairs(w: &mut Wire) -> Result<Vec<(usize, usize)>> {
+    (0..w.count(8)?)
+        .map(|_| Ok((w.u32()? as usize, w.u32()? as usize)))
+        .collect()
+}
+
 fn job(s: &mut State, kind: u32, t: &Table, w: &mut Wire) -> Result<Job> {
     let text = |w: &mut Wire| w.bytes().map(<[u8]>::to_vec);
     Ok(match kind {
@@ -416,6 +424,75 @@ fn job(s: &mut State, kind: u32, t: &Table, w: &mut Wire) -> Result<Job> {
         }
         15 => Job::new(Characters::new(t, w.u32()? as usize)?),
         16 => Job::new(Formulas::new(t)),
+        // The other table, pairs of columns, then ways to compare them.
+        17 => {
+            let other = s.table(w.u32()?)?;
+            let on = pairs(w)?;
+            let ways: Vec<Like> = (0..w.count(1)?)
+                .map(|_| w.u8().map(Like::from_bits))
+                .collect::<Result<_>>()?;
+            if ways.len() > 4 {
+                return Err(Error::BadOptions);
+            }
+            Job::new(Check::new(t, &other, &on, &ways)?)
+        }
+        18 => {
+            let other = s.table(w.u32()?)?;
+            let on = pairs(w)?;
+            let like = Like::from_bits(w.u8()?);
+            let keep = match w.u8()? {
+                0 => Keep::Left,
+                1 => Keep::Inner,
+                2 => Keep::Unmatched,
+                3 => Keep::Full,
+                _ => return Err(Error::BadOptions),
+            };
+            let all = w.u8()? != 0;
+            let most = w.u32()? as usize;
+            let take = usizes(w.u32s()?);
+            Job::new(Join::new(t, &other, &on, like, keep, all, &take, most)?)
+        }
+        // How many new columns, the label of the rows here (or none), and
+        // for each table its label and where its columns go, one up.
+        19 => {
+            let extra = w.u32()? as usize;
+            let label = if w.u8()? != 0 { Some(text(w)?) } else { None };
+            let mut under = Vec::new();
+            for _ in 0..w.count(12)? {
+                let table = s.table(w.u32()?)?;
+                let label = text(w)?;
+                let from = w.u32s()?;
+                under.push(Under {
+                    table,
+                    label,
+                    from: from
+                        .into_iter()
+                        .map(|c| (c as usize).checked_sub(1))
+                        .collect(),
+                });
+            }
+            Job::new(Stack::new(t, under, extra, label)?)
+        }
+        // Keys, a key across (or none), whether to total it, and figures.
+        20 => {
+            let part = |w: &mut Wire| Part::from_code(w.u8()?).ok_or(Error::BadOptions);
+            let mut by = Vec::new();
+            for _ in 0..w.count(5)? {
+                by.push((w.u32()? as usize, part(w)?));
+            }
+            let across = if w.u8()? != 0 {
+                Some((w.u32()? as usize, part(w)?))
+            } else {
+                None
+            };
+            let total = w.u8()? != 0;
+            let mut figures = Vec::new();
+            for _ in 0..w.count(5)? {
+                let f = Figure::from_code(w.u8()?).ok_or(Error::BadOptions)?;
+                figures.push((f, w.u32()? as usize));
+            }
+            Job::new(Group::new(t, by, across, total, figures)?)
+        }
         _ => return Err(Error::BadOptions),
     })
 }
