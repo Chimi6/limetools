@@ -3,7 +3,7 @@
 //! ```text
 //! gifbench encode  <frames.rgba> <w> <h> <out.gif> [--fps 15] [--colors 256] [--speed 4]
 //!                  [--quality 90] [--dither fs|atkinson|bayer|blue|none] [--strength 1]
-//!                  [--per-frame] [--no-optimize]
+//!                  [--lossy 0] [--per-frame] [--no-optimize]
 //! gifbench metrics <frames.rgba> <w> <h> <fps> <file.gif>
 //! gifbench synth   <out.rgba> <w> <h> <frames>
 //! ```
@@ -53,6 +53,7 @@ fn main() {
                 },
                 repeat: 0,
                 optimize: !has("--no-optimize"),
+                lossy: flag("--lossy").map_or(0, |v| v.parse().unwrap()),
             };
             let frames: Vec<&[u8]> = raw.chunks_exact(w * h * 4).collect();
             let t = Instant::now();

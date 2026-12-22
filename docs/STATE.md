@@ -5,6 +5,20 @@ Update this file in the same commit as the change it describes.
 
 ## Now
 
+- 2026-12-21: **imagefx 0.3.0** (branch `imagefx-gif`, not yet released):
+  lossy LZW and per-frame palettes of only what changes, for LimeKit's GIF
+  Compressor and GIF Splitter.
+  - `LossyLzw` (`lzw`): a depth-first search of the string table for the
+    longest string within a distance of the pixels wanted; the table as
+    linked lists of children. Bounded per pixel, error not diffused.
+  - Measured (75 frames of 480x270, bytes at lossy 0 / 30 / 60 / 100):
+    mandelbrot 3,912,361 / 2,129,214 / 1,363,797 / 980,085; testsrc2
+    799,388 / 751,865 / 654,532 / 530,690; the synthetic clip 3,362,610 /
+    2,105,913 / 899,440 / 533,638. 1.2 to 3 times the time of lossless, on
+    a busy machine.
+  - Module 173,763 bytes, 67,530 gzipped, budget 175,000 (1.2 KB left:
+    the next feature needs the budget raised).
+
 - 2026-12-21: **audio 0.3.0**: spectral edits (`spectral`) and
   spectrograms (`spectrogram`) in Rust for LimeKit's Audio Studio,
   replacing its TypeScript (`studio/audio/spectral.ts`,

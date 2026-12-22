@@ -7,6 +7,30 @@ cut from. Every change a user can see adds a line under Unreleased.
 
 ## [Unreleased]
 
+## [imagefx 0.3.0] - 2026-12-21
+
+Lossy GIF compression, written from scratch, for LimeKit's GIF Compressor.
+The module is 174 KB (68 KB gzipped), was 160 KB; budget 175,000. Without
+the new option, and with one palette for the whole GIF, files are byte for
+byte those of 0.2.0.
+
+### Added
+
+- `lossy` (0 to 200) in `createGif` and `createIndexedGif`: the LZW coder
+  writes near colours where they make longer strings, and pixels keep what
+  is on screen where that is near enough. No written pixel is more than
+  0.3 x `lossy` levels from the palette colour it should have. A frame
+  whose exact pixels compress as well is written exactly. Three 5 s
+  480x270 clips at 60: 35%, 82% and 27% of the lossless size.
+- C ABI: bits 8 to 15 of `flags` in `anim_new` and `gif_new`.
+- `AnimOptions::lossy`, `GifEncoder::set_lossy`; `gifbench --lossy`.
+
+### Changed
+
+- `palette: "per-frame"` builds each frame's palette from only the pixels
+  that change in it: smaller files, and exact for a GIF with more than 256
+  colours on screen that never adds more than 255 in one frame.
+
 ## [audio 0.3.0] - 2026-12-21
 
 Spectral edits and spectrograms in Rust, for LimeKit's Audio Studio,

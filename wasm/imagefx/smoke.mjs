@@ -199,6 +199,27 @@ for (const dither of DITHER) {
   check(threw, "a finished writer throws");
 }
 
+// Lossy: smaller, the same frames and timing; a bad amount throws.
+{
+  const [w, h, n] = [160, 90, 12];
+  const frames = Array.from({ length: n }, (_, t) => frame(w, h, t));
+  const make = (lossy, palette) => {
+    const gif = fx.createGif(w, h, { lossy, palette });
+    for (const f of frames) gif.observe(f);
+    for (const f of frames) gif.addFrame(f, { delay: 70 });
+    return gif.finish();
+  };
+  for (const palette of ["global", "per-frame"]) {
+    const [plain, lossy] = [make(0, palette), make(100, palette)];
+    check(lossy.length < plain.length * 0.8, `lossy ${palette}: ${lossy.length} of ${plain.length} bytes`);
+    const back = fx.decode(lossy);
+    check(back.frames.reduce((s, f) => s + f.delay, 0) === n * 70, `lossy ${palette} keeps the timing`);
+  }
+  let threw = false;
+  try { fx.createGif(4, 4, { lossy: 201 }); } catch { threw = true; }
+  check(threw, "lossy above 200 throws");
+}
+
 // Speed: a 5 s, 15 fps clip at 480x270 (75 frames), the Video to GIF case.
 // The budget is generous for CI machines; the README has the real numbers.
 {

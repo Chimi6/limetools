@@ -99,9 +99,9 @@ matters to a browser tool: speed, size, robustness.
 
 ## Candidates
 
-- **imagefx 0.3**: resampling (Lanczos3, Magic Kernel Sharp) so frames
+- **imagefx 0.4**: resampling (Lanczos3, Magic Kernel Sharp) so frames
   can come in at any size; an RGBA quantiser for PNG-8 with alpha
-  (Image Compressor, Image to Pixel Art); lossy LZW. Then the move onto
+  (Image Compressor, Image to Pixel Art). Then the move onto
   Sublime's GIF and APNG codecs (its `images` feature) when they exist:
   the TEMPORARY(sublime) codecs behind `imagefx::codec` go, the editor
   side and the JavaScript API stay.

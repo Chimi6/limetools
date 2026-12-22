@@ -409,3 +409,136 @@ fn hostile_sizes() {
             .all(|f| f.rgba.chunks_exact(4).all(|p| p[3] == 0))
     );
 }
+
+/// How far apart two pixels are, as the lossy setting measures it: the
+/// levels a grey would have to be off to look as different.
+fn levels(a: &[u8], b: &[u8]) -> f64 {
+    let d = |i: usize| (a[i] as f64 - b[i] as f64).powi(2);
+    ((2.0 * d(0) + 4.0 * d(1) + 3.0 * d(2)) / 9.0).sqrt()
+}
+
+#[test]
+fn lossy_is_smaller_and_bounded() {
+    let (w, h, n) = (160, 90, 8);
+    let frames = synthetic_clip(w, h, n);
+    // The same frames in few colours, so the palette is exact and every
+    // difference is the lossy coder's.
+    let frames: Vec<Vec<u8>> = frames
+        .iter()
+        .map(|f| {
+            f.chunks_exact(4)
+                .flat_map(|p| [p[0] / 52 * 51, p[1] / 52 * 51, p[2] / 64 * 85, 255])
+                .collect()
+        })
+        .collect();
+    let options = |lossy, palette| AnimOptions {
+        lossy,
+        palette,
+        dither: Dither::None,
+        quality: 100,
+        ..Default::default()
+    };
+    for palette in [PaletteMode::Global, PaletteMode::PerFrame] {
+        let mut size = usize::MAX;
+        for lossy in [0u8, 60, 120, 200] {
+            let gif = encode_clip(&frames, w, h, options(lossy, palette));
+            assert!(
+                gif.len() <= size,
+                "{palette:?} {lossy}: {} after {size}",
+                gif.len()
+            );
+            size = gif.len();
+            let d = decode_gif(&gif).expect("decodes");
+            assert_eq!(
+                d.frames.iter().map(|f| f.delay_cs as usize).sum::<usize>(),
+                n * 10
+            );
+            // Merged frames: compare on the timeline.
+            let shown = d
+                .frames
+                .iter()
+                .flat_map(|f| std::iter::repeat_n(&f.rgba, f.delay_cs as usize / 10));
+            for (got, want) in shown.zip(&frames) {
+                for (a, b) in got.chunks_exact(4).zip(want.chunks_exact(4)) {
+                    assert_eq!(a[3], 255);
+                    assert!(
+                        levels(a, b) <= lossy as f64 * 0.3 + 1e-6,
+                        "{lossy}: {a:?} for {b:?}"
+                    );
+                }
+            }
+        }
+        let exact = encode_clip(&frames, w, h, options(0, palette));
+        assert!(
+            size * 2 < exact.len(),
+            "{palette:?}: {size} of {}",
+            exact.len()
+        );
+    }
+}
+
+#[test]
+fn lossy_keeps_transparency() {
+    let (w, h) = (40, 32);
+    let (frames, _) = sprite_frames(w, h, 12);
+    let gif = encode_clip(
+        &frames,
+        w,
+        h,
+        AnimOptions {
+            lossy: 120,
+            ..Default::default()
+        },
+    );
+    let d = decode_gif(&gif).expect("decodes");
+    let shown = d
+        .frames
+        .iter()
+        .flat_map(|f| std::iter::repeat_n(&f.rgba, f.delay_cs as usize / 10));
+    let mut count = 0;
+    for (got, want) in shown.zip(&frames) {
+        count += 1;
+        for (a, b) in got.chunks_exact(4).zip(want.chunks_exact(4)) {
+            assert_eq!(a[3], b[3]);
+            assert!(b[3] == 0 || levels(a, b) <= 36.0 + 1e-6);
+        }
+    }
+    assert_eq!(count, 12);
+}
+
+/// Each frame adds 200 new colours in its own strip: far more than 256 on
+/// screen by the end, never more than 255 new in a frame.
+#[test]
+fn per_frame_palettes_hold_only_what_changes() {
+    let (w, h) = (20, 60);
+    let mut picture = vec![0u8; w * h * 4];
+    let mut frames = Vec::new();
+    for t in 0..6usize {
+        for i in 0..200 {
+            let at = (t * 200 + i) * 4;
+            picture[at..at + 4].copy_from_slice(&[
+                (i % 200) as u8,
+                (t * 40) as u8,
+                (i * 7 % 251) as u8,
+                255,
+            ]);
+        }
+        frames.push(picture.clone());
+        frames.push(picture.clone());
+    }
+    let gif = encode_clip(
+        &frames,
+        w,
+        h,
+        AnimOptions {
+            palette: PaletteMode::PerFrame,
+            ..Default::default()
+        },
+    );
+    let d = decode_gif(&gif).expect("decodes");
+    assert_eq!(d.frames.len(), 6);
+    for (k, f) in d.frames.iter().enumerate() {
+        assert_eq!(f.delay_cs, 20);
+        assert!(same_picture(&f.rgba, &frames[k * 2]), "frame {k}");
+    }
+}

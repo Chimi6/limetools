@@ -134,6 +134,16 @@ set. A full table is kept while its codes stay as short as before it
 filled ("deferred clear", allowed by the GIF specification and read by
 every decoder) and cleared when they grow by 6%.
 
+**Lossy LZW** (`lossy`, 0 to 200; the idea is gifsicle's `--lossy`). A
+string in the table need not match the pixels exactly: the coder searches
+the trie depth first for the longest string whose every pixel is within
+`0.3 * lossy` levels (weighted for the eye) of the colour wanted, the
+cheapest of equals. Unchanged pixels may be the transparent index or any
+colour near them, and a changed pixel near enough to what is on screen may
+stay. The picture kept for the next frame is what was actually written, so
+errors never add up from frame to frame. Each frame is also coded exactly,
+and that is kept when it is no larger.
+
 **Size.** The crate sorts with one radix sort of its own: each use of the
 standard library's generic sorts added 5 to 10 KB of WebAssembly. Built
 with `opt-level = "s"`: 3 and `+simd128` were measured and gave nothing
@@ -309,7 +319,8 @@ specifications are avoided there and noted in the script).
 - The global palette is built from the frames passed to `observe`, or from
   the first frame if none were: a clip whose colours change completely
   wants every frame observed (or per-frame palettes).
-- No lossy LZW (gifsicle's `--lossy`) yet.
+- Lossy compression does not diffuse the error it makes, so a strong
+  setting shows streaks in gradients, as every lossy GIF coder's does.
 - PNG: 16-bit samples are read rounded to 8 bits and never written; no
   colour management (`gAMA`, `iCCP` are ignored, as in most browsers'
   defaults for untagged sprites); no Adam7 output.

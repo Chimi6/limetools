@@ -1,6 +1,6 @@
 [package]
 name = "limetools-imagefx"
-version = "0.2.0"
+version = "0.3.0"
 description = "Colour quantisation, dithering, animated GIF and APNG encoding and decoding, and PNG, written from scratch"
 edition.workspace = true
 rust-version.workspace = true

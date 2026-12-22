@@ -7,7 +7,7 @@ use crate::dither::Dither;
 use crate::histogram::Histogram;
 use crate::palette::Palette;
 use crate::quantize::{QuantizeOptions, quantize};
-use crate::remap::{RemapOptions, Remapper, Temporal};
+use crate::remap::{CLEAR, KEEP, RemapOptions, Remapper, Temporal};
 use alloc::vec;
 use alloc::vec::Vec;
 
@@ -18,8 +18,10 @@ pub enum PaletteMode {
     /// `observe` (or the first frame): no flicker, a smaller file.
     #[default]
     Global,
-    /// A palette per frame (local colour tables): best for clips whose
-    /// colours change completely from scene to scene.
+    /// A palette per frame (local colour tables), of the pixels that change
+    /// in it: best for clips whose colours change completely from scene to
+    /// scene, and exact for a GIF that has more than 256 colours in all but
+    /// never adds more than 255 in one frame.
     PerFrame,
 }
 
@@ -44,6 +46,8 @@ pub struct AnimOptions {
     pub repeat: i32,
     /// Frame-difference optimisation (on by default).
     pub optimize: bool,
+    /// Lossy LZW compression, 0 (off) to 200: see `GifEncoder::set_lossy`.
+    pub lossy: u8,
 }
 
 impl Default for AnimOptions {
@@ -59,6 +63,7 @@ impl Default for AnimOptions {
             palette: PaletteMode::Global,
             repeat: 0,
             optimize: true,
+            lossy: 0,
         }
     }
 }
@@ -94,20 +99,24 @@ pub struct AnimEncoder {
     palette: Option<Palette>,
     gif: GifEncoder,
     codes: Vec<u16>,
+    /// The pixels a frame changes, for its own palette.
+    changed: Vec<u8>,
     frames: usize,
 }
 
 impl AnimEncoder {
     pub fn new(options: AnimOptions) -> Self {
         let q = options.quantize_options(false);
-        let gif = GifEncoder::new(GifOptions {
+        let mut gif = GifEncoder::new(GifOptions {
             width: options.width,
             height: options.height,
             repeat: options.repeat,
             global_palette: None,
             optimize: options.optimize,
         });
+        gif.set_lossy(options.lossy);
         AnimEncoder {
+            changed: Vec::new(),
             hist: Histogram::new(q.histogram_limit()),
             srgb: Srgb::new(),
             observed: false,
@@ -157,8 +166,34 @@ impl AnimEncoder {
         assert!(rgba.len() >= n * 4, "frame smaller than width * height * 4");
         let rgba = &rgba[..n * 4];
         let per_frame = self.options.palette == PaletteMode::PerFrame;
+        if per_frame {
+            self.hist.clear();
+            if self.options.optimize {
+                let base = self.gif.prepare(|i| rgba[i * 4 + 3] < 128);
+                self.changed.clear();
+                for (p, &b) in rgba.chunks_exact(4).zip(base) {
+                    let c = 0xff00_0000 | (p[0] as u32) << 16 | (p[1] as u32) << 8 | p[2] as u32;
+                    if p[3] >= 128 && c != b {
+                        self.changed.extend_from_slice(p);
+                    }
+                }
+                if self.changed.is_empty() {
+                    // Nothing new to draw: no palette.
+                    for (code, p) in self.codes.iter_mut().zip(rgba.chunks_exact(4)) {
+                        *code = if p[3] < 128 { CLEAR } else { KEEP };
+                    }
+                    self.gif.push(&self.codes, Some(&[]), delay_ms);
+                    self.frames += 1;
+                    return;
+                }
+                self.hist
+                    .add_rgba(&self.changed, self.options.sample_step());
+            } else {
+                self.hist.add_rgba(rgba, self.options.sample_step());
+            }
+        }
         if per_frame || self.palette.is_none() {
-            if per_frame || !self.observed {
+            if !per_frame && !self.observed {
                 self.hist.clear();
                 self.hist.add_rgba(rgba, self.options.sample_step());
             }
@@ -185,7 +220,8 @@ impl AnimEncoder {
                     global_palette: Some(palette.colors().to_vec()),
                     optimize: self.options.optimize,
                 });
-                core::mem::swap(&mut self.gif, &mut gif);
+                gif.set_lossy(self.options.lossy);
+                self.gif = gif;
             }
             self.palette = Some(palette);
         }

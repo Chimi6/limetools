@@ -21,12 +21,13 @@
 //!
 //! - `anim_new(w, h, colors, speed, quality, dither, strength, flags,
 //!   repeat) -> handle`: RGBA frames to a GIF. `flags` bit 0: a palette
-//!   per frame; bit 1: no frame-difference optimisation.
+//!   per frame; bit 1: no frame-difference optimisation; bits 8 to 15:
+//!   lossy compression, 0 (none) to 200.
 //! - `anim_observe(handle)`, `anim_push(handle, delay_ms)`: the RGBA frame
 //!   in the input; `observe` adds it to the global palette, `push` encodes.
 //! - `gif_new(w, h, colors, transparent, flags, repeat) -> handle`: frames
 //!   already indexed. With `colors > 0`, the input holds the global palette
-//!   (RGB); `transparent` (or -1) is the index meaning transparent.
+//!   (RGB); `flags` as `anim_new`; `transparent` (or -1) is the index meaning transparent.
 //! - `gif_push(handle, colors, transparent, delay_ms)`: the input holds
 //!   `w * h` indices, then, if `colors > 0`, this frame's palette (RGB).
 //! - `gif_take(handle) -> len`: the GIF bytes written since the last take, in
@@ -263,6 +264,7 @@ pub extern "C" fn anim_new(
             },
             repeat: repeat.max(-1),
             optimize: flags & 2 == 0,
+            lossy: ((flags >> 8) & 255).min(200) as u8,
         };
         add_slot(s, Slot::Anim(Box::new(AnimEncoder::new(options))))
     })
@@ -335,13 +337,14 @@ pub extern "C" fn gif_new(
             }
             global = Some(p);
         }
-        let gif = GifEncoder::new(GifOptions {
+        let mut gif = GifEncoder::new(GifOptions {
             width: w as u16,
             height: h as u16,
             repeat: repeat.max(-1),
             global_palette: global,
             optimize: flags & 2 == 0,
         });
+        gif.set_lossy(((flags >> 8) & 255).min(200) as u8);
         let n = (w * h) as usize;
         add_slot(
             s,

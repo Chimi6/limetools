@@ -157,14 +157,16 @@ export class ImageFx {
    * colour already on screen when it is nearly as good, for smaller files
    * and steadier dithering; 90 by default), `dither`, `ditherStrength`,
    * `palette` ("global": one palette from the frames given to `observe`, or
-   * the first frame; "per-frame": a palette per frame), `repeat` (0 loop
-   * forever, -1 play once, n repeat n more times), `optimize` (false writes
-   * every frame whole).
+   * the first frame; "per-frame": a palette per frame, of the pixels it
+   * changes), `repeat` (0 loop forever, -1 play once, n repeat n more
+   * times), `optimize` (false writes every frame whole), `lossy` (0 none to
+   * 200: near colours are written where that compresses better, each at
+   * most 0.3 x `lossy` levels off; needs `optimize`).
    */
   createGif(width, height, options = {}) {
     int(width, "width", 1, 65535);
     int(height, "height", 1, 65535);
-    const flags = (options.palette === "per-frame" ? 1 : 0) | (options.optimize === false ? 2 : 0);
+    const flags = (options.palette === "per-frame" ? 1 : 0) | (options.optimize === false ? 2 : 0) | (int(options.lossy ?? 0, "lossy", 0, 200) << 8);
     const handle = this.#call(() =>
       this.exports.anim_new(
         width,
@@ -187,7 +189,8 @@ export class ImageFx {
    * nothing is quantised or dithered, colours are written exactly. Options:
    * `palette` (global palette: RGB or RGBA bytes or [r, g, b] arrays; omit
    * to give each frame its own), `paletteFormat`, `transparentIndex` (the
-   * index meaning transparent, or -1), `repeat`, `optimize`.
+   * index meaning transparent, or -1), `repeat`, `optimize`, `lossy` (as
+   * `createGif`).
    */
   createIndexedGif(width, height, options = {}) {
     int(width, "width", 1, 65535);
@@ -198,8 +201,9 @@ export class ImageFx {
       colors = int(rgb.length / 3, "palette size", 1, 256);
       this.#view(this.#call(() => this.exports.input(rgb.length)), rgb.length).set(rgb);
     }
+    const flags = (options.optimize === false ? 2 : 0) | (int(options.lossy ?? 0, "lossy", 0, 200) << 8);
     const handle = this.#call(() =>
-      this.exports.gif_new(width, height, colors, options.transparentIndex ?? -1, options.optimize === false ? 2 : 0, int(options.repeat ?? 0, "repeat", -1, 65535)),
+      this.exports.gif_new(width, height, colors, options.transparentIndex ?? -1, flags, int(options.repeat ?? 0, "repeat", -1, 65535)),
     );
     if (handle < 0) throw new RangeError("could not create the GIF writer");
     return new GifWriter(this, handle, width, height, true);

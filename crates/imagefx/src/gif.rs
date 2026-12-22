@@ -17,13 +17,17 @@
 //! - turns pixels transparent (opaque before) by giving the previous frame
 //!   the "restore to background" disposal, widened to cover them, which is
 //!   why one frame is held back until the next arrives;
+//! - with `set_lossy`, writes near colours where they make longer LZW
+//!   strings, each within a set distance of the colour wanted, and keeps
+//!   what is on screen where that is near enough;
 //! - uses the smallest LZW code size the frame's indices allow, and
 //!   rounds delays to centiseconds without drift (a 15 fps clip gets 7, 7,
 //!   6, ... not 7 every frame), never below 2 (browsers play 0 and 1 as 10).
 
-use crate::lzw::LzwEncoder;
+use crate::lzw::{Choices, LossyLzw, LzwEncoder, NEVER};
 use crate::palette::ColorIndex;
 use crate::remap::{CLEAR, KEEP};
+use crate::sort::sort_by_key;
 use alloc::vec;
 use alloc::vec::Vec;
 
@@ -96,6 +100,8 @@ struct Pending {
     palette: Option<Vec<[u8; 3]>>,
     end_ms: u64,
     disposal: u8,
+    /// Already compressed (lossy), for this rectangle.
+    data: Option<(Rect, Vec<u8>)>,
 }
 
 /// The encoder. `push` frames, `take` the bytes written so far whenever
@@ -125,6 +131,33 @@ pub struct GifEncoder {
     scratch: [Vec<u8>; 2],
     /// A written frame's codes, reused for the next.
     spare: Vec<u16>,
+    /// The largest distance (`far`) a written colour may be from the one
+    /// wanted; 0 is lossless.
+    lossy: u32,
+    lossy_lzw: LossyLzw,
+}
+
+/// In a frame being compressed lossily: this pixel may also stay as it is,
+/// which is near enough to the colour (the low byte) it should have.
+const NEAR: u16 = 0x200;
+/// Off-palette colours on screen that get their own row of near colours in a
+/// lossy frame; past this many, such pixels are only kept as they are.
+const EXTRA_ROWS: usize = 1024;
+
+/// Pixels that could have stayed as they are, and were not written, did.
+fn settle(frame: &mut [u16]) {
+    for c in frame.iter_mut().filter(|c| **c & NEAR != 0) {
+        *c = KEEP;
+    }
+}
+
+/// How different two packed colours look: squared channel differences
+/// weighted for the eye, `3 d^2` for a grey `d` levels away.
+#[inline(always)]
+fn far(a: u32, b: u32) -> u32 {
+    let d = |s: u32| (a >> s & 255).abs_diff(b >> s & 255);
+    let (r, g, b) = (d(16), d(8), d(0));
+    (2 * r * r + 4 * g * g + 3 * b * b) / 3
 }
 
 /// `0` for transparent, else `0xff00_0000 | rgb`.
@@ -166,8 +199,22 @@ impl GifEncoder {
             lzw: LzwEncoder::new(),
             scratch: [Vec::new(), Vec::new()],
             spare: Vec::new(),
+            lossy: 0,
+            lossy_lzw: LossyLzw::default(),
             options,
         }
+    }
+
+    /// Lossy compression, 0 (none, the default) to 200: a pixel may be
+    /// written up to `amount * 0.3` levels away from its colour. Needs the
+    /// frame-difference optimisation. Set it before the first `push`.
+    pub fn set_lossy(&mut self, amount: u8) {
+        let d = amount.min(200) as u32 * 3;
+        self.lossy = if self.options.optimize {
+            3 * d * d / 100
+        } else {
+            0
+        };
     }
 
     pub fn width(&self) -> usize {
@@ -250,6 +297,7 @@ impl GifEncoder {
             packed[k] = pack(rgb);
         }
         let optimize = self.options.optimize;
+        let lossy = self.lossy;
         let w = self.w;
         for y in 0..self.h {
             let (base, codes, next, frame) = (
@@ -262,11 +310,15 @@ impl GifEncoder {
             for x in 0..w {
                 let b = base[x];
                 let c = codes[x];
-                let color = match c {
+                let mut color = match c {
                     KEEP => b,
                     CLEAR => 0,
                     j => packed[(j & 255) as usize],
                 };
+                if lossy > 0 && c < 256 && color != b && b != 0 && far(color, b) <= lossy {
+                    color = b;
+                    frame[x] = c | NEAR;
+                }
                 next[x] = color;
                 if color != b || (!optimize && c != KEEP) {
                     first = first.min(x);
@@ -310,9 +362,19 @@ impl GifEncoder {
                 y1: 1,
             };
         }
-        if let Some(p) = self.pending.take() {
+        let data = (lossy > 0).then(|| {
+            let data = self.write_lossy(
+                colors_len(palette, &self.options),
+                &packed,
+                rect,
+                &mut frame,
+                &mut next,
+            );
+            (rect, data)
+        });
+        if let Some(mut p) = self.pending.take() {
             // `self.canvas` still shows the pending frame here.
-            self.write_frame(&p);
+            self.write_frame(&mut p);
             self.spare = p.codes;
         }
         self.next = core::mem::replace(&mut self.canvas, next);
@@ -322,7 +384,128 @@ impl GifEncoder {
             palette: palette.map(|p| p.to_vec()),
             end_ms: end,
             disposal: 1,
+            data,
         });
+    }
+
+    /// Compresses a frame lossily, and changes its codes and the picture it
+    /// leaves (`next`) to what was written.
+    fn write_lossy(
+        &mut self,
+        colors: usize,
+        packed: &[u32; 256],
+        r: Rect,
+        frame: &mut [u16],
+        next: &mut [u32],
+    ) -> Vec<u8> {
+        let t = (colors < 256).then_some(colors as u8);
+        let packed = &packed[..colors.min(256)];
+        // Rows of near colours: the palette's own, the same where the pixel
+        // may also stay as it is, transparent, then colours on screen that
+        // are not in the palette, as they turn up.
+        let mut costs: Vec<u32> = Vec::new();
+        let mut candidates: Vec<Vec<u8>> = Vec::new();
+        let mut row = |color: u32, keep: bool| {
+            let mut near: Vec<(u32, u8)> = packed
+                .iter()
+                .enumerate()
+                .map(|(j, &c)| (far(color, c), j as u8))
+                .filter(|&(d, _)| color != 0 && d <= self.lossy)
+                .collect();
+            if let (true, Some(t)) = (keep, t) {
+                near.push((0, t));
+            }
+            if near.is_empty() {
+                let j = (0..packed.len()).min_by_key(|&j| far(color, packed[j]));
+                near.push((0, j.unwrap_or(0) as u8));
+            }
+            sort_by_key(&mut near, |n| n.0);
+            let id = candidates.len();
+            costs.resize((id + 1) * 256, NEVER);
+            for &(d, j) in &near {
+                costs[id * 256 + j as usize] = d;
+            }
+            candidates.push(near.iter().map(|&(_, j)| j).collect());
+            id as u16
+        };
+        for &c in packed {
+            row(c, false);
+        }
+        for &c in packed {
+            row(c, true);
+        }
+        let clear = row(0, true);
+        let mut kept: Vec<(u32, u16)> = Vec::new();
+        let mut last = (0, clear);
+        let mut ids = Vec::with_capacity((r.x1 - r.x0) * (r.y1 - r.y0));
+        for y in r.y0..r.y1 {
+            for i in y * self.w + r.x0..y * self.w + r.x1 {
+                ids.push(match frame[i] {
+                    CLEAR => clear,
+                    KEEP if next[i] == last.0 => last.1,
+                    KEEP => {
+                        let full = kept.len() >= EXTRA_ROWS && t.is_some();
+                        let id = match kept.binary_search_by_key(&next[i], |k| k.0) {
+                            Ok(k) => kept[k].1,
+                            Err(_) if full => clear,
+                            Err(k) => {
+                                let id = row(next[i], true);
+                                kept.insert(k, (next[i], id));
+                                id
+                            }
+                        };
+                        last = (next[i], id);
+                        id
+                    }
+                    j if j & NEAR != 0 => packed.len() as u16 + (j & 255),
+                    j => j,
+                });
+            }
+        }
+        let max = candidates.iter().flatten().max().copied().unwrap_or(0);
+        let choices = Choices {
+            ids: &ids,
+            costs: &costs,
+            candidates: &candidates,
+        };
+        let mut data = Vec::new();
+        let mut chosen = core::mem::take(&mut self.scratch[0]);
+        self.lossy_lzw
+            .encode(&choices, code_size(max), &mut data, &mut chosen);
+        // The exact pixels are written instead when they are as small, as
+        // they can be for flat pictures at a low setting.
+        if let Some(t) = t {
+            let mut exact = core::mem::take(&mut self.scratch[1]);
+            exact.clear();
+            for y in r.y0..r.y1 {
+                let row = &frame[y * self.w + r.x0..y * self.w + r.x1];
+                exact.extend(row.iter().map(|&c| if c >= KEEP { t } else { c as u8 }));
+            }
+            let mut plain = Vec::new();
+            let bits = code_size(exact.iter().max().copied().unwrap_or(0));
+            self.lzw.encode(&exact, bits, &mut plain);
+            self.scratch[1] = exact;
+            if plain.len() <= data.len() {
+                self.scratch[0] = chosen;
+                settle(frame);
+                return plain;
+            }
+        }
+        let mut symbols = chosen.iter();
+        for y in r.y0..r.y1 {
+            for i in y * self.w + r.x0..y * self.w + r.x1 {
+                let &s = symbols.next().expect("a symbol a pixel");
+                if Some(s) != t {
+                    frame[i] = s as u16;
+                    next[i] = packed.get(s as usize).copied().unwrap_or(next[i]);
+                } else if frame[i] != CLEAR {
+                    frame[i] = KEEP;
+                }
+            }
+        }
+        self.scratch[0] = chosen;
+        settle(frame);
+        data
     }
 
     fn write_header(&mut self) {
@@ -357,7 +540,7 @@ impl GifEncoder {
     }
 
     /// Writes a held-back frame (while `canvas` shows it).
-    fn write_frame(&mut self, p: &Pending) {
+    fn write_frame(&mut self, p: &mut Pending) {
         if !self.header_written {
             self.write_header();
         }
@@ -372,6 +555,52 @@ impl GifEncoder {
         let r = p.rect;
         let (rw, rh) = (r.x1 - r.x0, r.y1 - r.y0);
 
+        let ready = match p.data.take() {
+            Some((rect, data)) if rect == r => Some(data),
+            _ => None,
+        };
+        let data = match ready {
+            Some(data) => data,
+            None => self.write_lossless(p, transparent, t),
+        };
+        // Index `t` is never a colour, so flagging it costs nothing.
+        let t_flag = transparent.is_some();
+
+        // Graphic control extension.
+        let end_cs = (p.end_ms + 5) / 10;
+        let delay = end_cs.saturating_sub(self.emitted_cs).clamp(2, 65535);
+        self.emitted_cs += delay;
+        let o = &mut self.out;
+        o.extend_from_slice(&[0x21, 0xf9, 0x04]);
+        o.push((p.disposal << 2) | t_flag as u8);
+        o.extend_from_slice(&(delay as u16).to_le_bytes());
+        o.push(t);
+        o.push(0);
+        // Image descriptor and local colour table.
+        o.push(0x2c);
+        for v in [r.x0, r.y0, rw, rh] {
+            o.extend_from_slice(&(v as u16).to_le_bytes());
+        }
+        match &p.palette {
+            Some(pal) => {
+                let bits = table_bits((pal.len() + 1).min(256));
+                o.push(0x80 | (bits - 1) as u8);
+                for i in 0..1usize << bits {
+                    o.extend_from_slice(&pal.get(i).copied().unwrap_or([0; 3]));
+                }
+            }
+            None => o.push(0),
+        }
+        o.extend_from_slice(&data);
+        self.frames_written += 1;
+    }
+
+    /// A frame's image data, its codes as they are.
+    fn write_lossless(&mut self, p: &Pending, transparent: Option<u8>, t: u8) -> Vec<u8> {
+        let global = self.options.global_palette.as_deref().unwrap_or(&[]);
+        let colors: &[[u8; 3]] = p.palette.as_deref().unwrap_or(global);
+        let r = p.rect;
+        let (rw, rh) = (r.x1 - r.x0, r.y1 - r.y0);
         // Variant A: unchanged pixels transparent. Variant B: unchanged
         // pixels in their own colour where the palette has it.
         let mut a = core::mem::take(&mut self.scratch[0]);
@@ -443,37 +672,8 @@ impl GifEncoder {
                 data = data_b;
             }
         }
-        // Index `t` is never a colour, so flagging it costs nothing.
-        let t_flag = transparent.is_some();
-
-        // Graphic control extension.
-        let end_cs = (p.end_ms + 5) / 10;
-        let delay = end_cs.saturating_sub(self.emitted_cs).clamp(2, 65535);
-        self.emitted_cs += delay;
-        let o = &mut self.out;
-        o.extend_from_slice(&[0x21, 0xf9, 0x04]);
-        o.push((p.disposal << 2) | t_flag as u8);
-        o.extend_from_slice(&(delay as u16).to_le_bytes());
-        o.push(t);
-        o.push(0);
-        // Image descriptor and local colour table.
-        o.push(0x2c);
-        for v in [r.x0, r.y0, rw, rh] {
-            o.extend_from_slice(&(v as u16).to_le_bytes());
-        }
-        match &p.palette {
-            Some(pal) => {
-                let bits = table_bits((pal.len() + 1).min(256));
-                o.push(0x80 | (bits - 1) as u8);
-                for i in 0..1usize << bits {
-                    o.extend_from_slice(&pal.get(i).copied().unwrap_or([0; 3]));
-                }
-            }
-            None => o.push(0),
-        }
-        o.extend_from_slice(&data);
         self.scratch = [a, b];
-        self.frames_written += 1;
+        data
     }
 
     /// The bytes written since the last `take` (the GIF so far, in order).
@@ -493,13 +693,19 @@ impl GifEncoder {
             let codes = vec![CLEAR; n];
             self.push(&codes, Some(&[]), 0);
         }
-        if let Some(p) = self.pending.take() {
-            self.write_frame(&p);
+        if let Some(mut p) = self.pending.take() {
+            self.write_frame(&mut p);
         }
         self.out.push(0x3b);
         self.finished = true;
         self.take()
     }
+}
+
+fn colors_len(local: Option<&[[u8; 3]]>, options: &GifOptions) -> usize {
+    local
+        .or(options.global_palette.as_deref())
+        .map_or(0, <[_]>::len)
 }
 
 fn code_size(max: u8) -> u8 {

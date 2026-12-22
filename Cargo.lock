@@ -40,7 +40,7 @@ dependencies = [
 
 [[package]]
 name = "limetools-imagefx"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "limetools-hash",
  "limetools-imagefx",
@@ -48,7 +48,7 @@ dependencies = [
 
 [[package]]
 name = "limetools-imagefx-wasm"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "limetools-imagefx",
 ]

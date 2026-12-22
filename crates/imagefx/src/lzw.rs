@@ -163,12 +163,7 @@ impl LzwEncoder {
             w.put(eoi, size);
             w.flush();
         }
-        out.push(mcs as u8);
-        for chunk in bytes.chunks(255) {
-            out.push(chunk.len() as u8);
-            out.extend_from_slice(chunk);
-        }
-        out.push(0);
+        write_blocks(mcs as u8, &bytes, out);
         self.bytes = bytes;
     }
 
@@ -178,6 +173,200 @@ impl LzwEncoder {
         }
         self.used.clear();
     }
+}
+
+/// What each pixel may be written as, for `LossyLzw`.
+pub struct Choices<'a> {
+    /// Per pixel, a row of `costs` and `candidates`.
+    pub ids: &'a [u16],
+    /// `costs[id * 256 + symbol]`: how far the symbol's colour is from the
+    /// one wanted, or `NEVER`.
+    pub costs: &'a [u32],
+    /// Per id, the symbols that may stand for it, nearest first. Never empty.
+    pub candidates: &'a [Vec<u8>],
+}
+
+/// In `Choices::costs`: this symbol may not stand for this pixel.
+pub const NEVER: u32 = u32::MAX;
+
+const NONE: u16 = u16::MAX;
+/// Strings looked at for one match before the best so far is taken: the
+/// flat areas of a full table hold thousands of near matches.
+const SEARCH: u32 = 1500;
+
+/// A lossy LZW encoder: instead of the longest string of exactly these
+/// pixels, it writes the longest string in the table whose every pixel is a
+/// colour that may stand for the one wanted (`Choices`). Longer strings are
+/// fewer codes. The error of each pixel is bounded by the caller, and is not
+/// carried to the next. Any decoder reads the result: only the choice of
+/// strings differs.
+///
+/// The table is a trie as linked lists of children (near matches need every
+/// child of a node, not one). An entry added after a code is that code's
+/// string plus the first symbol of the *next* string, which is only known
+/// once that is chosen, so the entry goes in guessing it repeats (the
+/// "KwKwK" case that makes runs cheap) and is corrected after.
+#[derive(Default)]
+pub struct LossyLzw {
+    first: Vec<u16>,
+    sibling: Vec<u16>,
+    symbol: Vec<u8>,
+    parent: Vec<u16>,
+    /// The first symbol of a node's string.
+    head: Vec<u8>,
+    bytes: Vec<u8>,
+    stack: Vec<(u16, u32, u32)>,
+}
+
+impl LossyLzw {
+    fn clear(&mut self, alpha: usize) {
+        self.first.clear();
+        self.first.resize(4096, NONE);
+        for v in [&mut self.sibling, &mut self.parent] {
+            v.resize(4096, NONE);
+        }
+        for v in [&mut self.symbol, &mut self.head] {
+            v.resize(4096, 0);
+        }
+        for i in 0..alpha {
+            self.symbol[i] = i as u8;
+            self.head[i] = i as u8;
+            self.parent[i] = NONE;
+        }
+    }
+
+    /// The longest string matching from `at` (the cheapest of those as
+    /// long): its node, length and cost.
+    fn longest(&mut self, c: &Choices, at: usize) -> (u16, u32) {
+        let id = c.ids[at] as usize;
+        let mut best = (c.candidates[id][0] as u16, 0u32, NEVER);
+        let mut seen = 0;
+        self.stack.clear();
+        // Last pushed is looked at first: the nearest colour's strings.
+        for &s in c.candidates[id].iter().rev() {
+            self.stack
+                .push((s as u16, 1, c.costs[id * 256 + s as usize]));
+        }
+        while let Some((node, len, cost)) = self.stack.pop() {
+            if len > best.1 || (len == best.1 && cost < best.2) {
+                best = (node, len, cost);
+            }
+            seen += 1;
+            if seen >= SEARCH {
+                break;
+            }
+            let Some(&id) = c.ids.get(at + len as usize) else {
+                continue;
+            };
+            let row = &c.costs[id as usize * 256..id as usize * 256 + 256];
+            let mut child = self.first[node as usize];
+            while child != NONE {
+                let d = row[self.symbol[child as usize] as usize];
+                if d != NEVER {
+                    self.stack.push((child, len + 1, cost.saturating_add(d)));
+                }
+                child = self.sibling[child as usize];
+            }
+        }
+        (best.0, best.1)
+    }
+
+    /// Compresses, appending image data to `out` as `LzwEncoder::encode`
+    /// does, and leaves the symbols chosen in `chosen`.
+    pub fn encode(
+        &mut self,
+        c: &Choices,
+        min_code_size: u8,
+        out: &mut Vec<u8>,
+        chosen: &mut Vec<u8>,
+    ) {
+        let mcs = min_code_size.clamp(2, 8) as u32;
+        let alpha = 1usize << mcs;
+        let clear = alpha as u32;
+        let n = c.ids.len();
+        chosen.clear();
+        chosen.resize(n, 0);
+        self.clear(alpha);
+        let mut bytes = core::mem::take(&mut self.bytes);
+        bytes.clear();
+        let mut w = Bits {
+            out: &mut bytes,
+            acc: 0,
+            n: 0,
+            total: 0,
+        };
+        let mut size = mcs + 1;
+        let mut next = clear + 2;
+        w.put(clear, size);
+        // As in `LzwEncoder`: a full table is kept while it does well.
+        let (mut baseline, mut start_bits, mut pixels) = (f64::INFINITY, w.total, 0u64);
+        let mut frozen = false;
+        let mut guess = NONE;
+        let mut at = 0;
+        while at < n {
+            let (node, len) = self.longest(c, at);
+            let mut k = node;
+            for i in (at..at + len as usize).rev() {
+                chosen[i] = self.symbol[k as usize];
+                k = self.parent[k as usize];
+            }
+            if guess != NONE {
+                self.symbol[guess as usize] = self.head[node as usize];
+            }
+            guess = NONE;
+            at += len as usize;
+            pixels += len as u64;
+            w.put(node as u32, size);
+            if next >= 1 << size && size < 12 {
+                size += 1;
+            }
+            if next < MAX_CODES {
+                let e = next as usize;
+                self.symbol[e] = self.head[node as usize];
+                self.head[e] = self.head[node as usize];
+                self.parent[e] = node;
+                self.sibling[e] = self.first[node as usize];
+                self.first[node as usize] = e as u16;
+                self.first[e] = NONE;
+                guess = e as u16;
+                next += 1;
+            } else if !frozen {
+                frozen = true;
+                start_bits = w.total;
+                pixels = 0;
+            }
+            if pixels >= WINDOW {
+                let ratio = (w.total - start_bits) as f64 / pixels as f64;
+                if frozen && ratio > baseline * 1.06 {
+                    w.put(clear, size);
+                    self.clear(alpha);
+                    size = mcs + 1;
+                    next = clear + 2;
+                    guess = NONE;
+                    frozen = false;
+                    baseline = f64::INFINITY;
+                } else if !frozen || ratio < baseline {
+                    baseline = ratio;
+                }
+                start_bits = w.total;
+                pixels = 0;
+            }
+        }
+        w.put(clear + 1, size);
+        w.flush();
+        write_blocks(mcs as u8, &bytes, out);
+        self.bytes = bytes;
+    }
+}
+
+/// The minimum code size, then the codes in sub-blocks and the empty block.
+fn write_blocks(mcs: u8, bytes: &[u8], out: &mut Vec<u8>) {
+    out.push(mcs);
+    for chunk in bytes.chunks(255) {
+        out.push(chunk.len() as u8);
+        out.extend_from_slice(chunk);
+    }
+    out.push(0);
 }
 
 /// Decodes GIF image data (minimum code size byte, sub-blocks, terminator)
@@ -355,5 +544,59 @@ mod tests {
         let classic = round_trip(&rep, 4, false);
         let deferred = round_trip(&rep, 4, true);
         assert!(deferred <= classic, "{deferred} vs {classic}");
+    }
+
+    /// With only the exact symbol allowed the lossy coder is a plain one;
+    /// with neighbours allowed it stays within them and is smaller. Both
+    /// must decode to exactly what it says it wrote, through table resets.
+    #[test]
+    fn lossy_writes_what_it_says() {
+        let mut seed = 99u32;
+        let mut rnd = move || {
+            seed ^= seed << 13;
+            seed ^= seed >> 17;
+            seed ^= seed << 5;
+            seed
+        };
+        for mcs in [2u8, 5, 8] {
+            let max = 1usize << mcs;
+            let mut ids: Vec<u16> = vec![1; 5000];
+            ids.extend((0..60_000).map(|i| (((i / 90) + (rnd() % 4) as usize) % max) as u16));
+            ids.extend((0..20_000).map(|_| (rnd() as usize % max) as u16));
+            let mut sizes = Vec::new();
+            for near in [0usize, 2] {
+                let mut costs = vec![NEVER; max * 256];
+                let mut candidates = Vec::new();
+                for id in 0..max {
+                    let mut row: Vec<u8> = (0..max)
+                        .filter(|s| s.abs_diff(id) <= near)
+                        .map(|s| s as u8)
+                        .collect();
+                    row.sort_by_key(|&s| (s as usize).abs_diff(id));
+                    for &s in &row {
+                        costs[id * 256 + s as usize] = (s as usize).abs_diff(id) as u32;
+                    }
+                    candidates.push(row);
+                }
+                let c = Choices {
+                    ids: &ids,
+                    costs: &costs,
+                    candidates: &candidates,
+                };
+                let (mut out, mut chosen) = (Vec::new(), Vec::new());
+                LossyLzw::default().encode(&c, mcs, &mut out, &mut chosen);
+                let (back, used) = decode(&out, ids.len() + 1).expect("decodes");
+                assert_eq!(used, out.len());
+                assert!(back == chosen, "mcs {mcs}, near {near}");
+                assert!(
+                    chosen
+                        .iter()
+                        .zip(&ids)
+                        .all(|(&s, &id)| (s as usize).abs_diff(id as usize) <= near)
+                );
+                sizes.push(out.len());
+            }
+            assert!(sizes[1] * 10 < sizes[0] * 9, "mcs {mcs}: {sizes:?}");
+        }
     }
 }

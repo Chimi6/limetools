@@ -6,7 +6,7 @@ methods, a streaming GIF encoder that writes only what changes from frame
 to frame, a lossless PNG and APNG encoder, and GIF, PNG and APNG decoders
 that composite frames as browsers do. Pictures never leave the machine.
 The module has no dependencies and no JavaScript beyond `imagefx.js`, the
-one small file that moves pixels in and bytes out. It is 160 KB (63 KB
+one small file that moves pixels in and bytes out. It is 174 KB (68 KB
 gzipped), turns a 5-second, 15 fps, 480x270 clip into a GIF in about
 0.5 s, and writes pixel-art APNGs 2.5 times faster and smaller than
 UPNG.js.
@@ -60,17 +60,21 @@ video or images in, a GIF out). It must be served over HTTP(S).
   - `ditherStrength`: 0 to 1 (1).
   - `palette`: `"global"` (one palette from every frame given to `observe`,
     or from the first frame if none were) or `"per-frame"` (a local palette
-    per frame, for clips whose colours change completely).
+    per frame, of the pixels it changes, for clips whose colours change
+    completely).
   - `repeat`: `0` loop forever (default), `-1` play once, `n` repeat n more
     times.
   - `optimize`: `false` writes every frame whole (default on).
+  - `lossy`: 0 (default) to 200. Near colours are written where that
+    compresses better, each at most 0.3 x `lossy` levels off: 30 is hard
+    to see, 60 often halves the file, above 100 shows. Needs `optimize`.
 - **`fx.createIndexedGif(width, height, options?)`** returns a writer for
   frames that are already palette indices (pixel art): nothing is
   quantised or dithered and colours are written exactly. Options:
   `palette` (the global palette as RGB or RGBA bytes, `paletteFormat:
   "rgba"` for the latter, or an array of `[r, g, b]`; leave it out to give
   each frame its own), `transparentIndex` (the index that means
-  transparent), `repeat`, `optimize`.
+  transparent), `repeat`, `optimize`, `lossy`.
 - **A writer**:
   - `observe(frame)`: adds an RGBA frame's colours to the global palette;
     call it for every frame (or a sample) before the first `addFrame`.
@@ -150,7 +154,7 @@ const back = fx.decode(png);            // back.frames[i].rgba === frames[i].rgb
 
 ## Size and speed
 
-`imagefx.wasm` 0.2.0: 160,374 bytes, 62,703 gzipped; `size-budget` holds
+`imagefx.wasm` 0.3.0: 173,763 bytes, 67,530 gzipped; `size-budget` holds
 it to 175,000 in CI (0.1.0 was 78,378: DEFLATE both ways, the PNG and APNG
 writer and the three readers are the difference). It replaces, for Pixel
 Studio, UPNG.js with pako, gifenc and gifuct-js. `opt-level = "s"` like the workspace: `3` was 2 percent
