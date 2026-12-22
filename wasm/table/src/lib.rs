@@ -491,7 +491,8 @@ fn job(s: &mut State, kind: u32, t: &Table, w: &mut Wire) -> Result<Job> {
                 let f = Figure::from_code(w.u8()?).ok_or(Error::BadOptions)?;
                 figures.push((f, w.u32()? as usize));
             }
-            Job::new(Group::new(t, by, across, total, figures)?)
+            let loose = w.u8()? != 0;
+            Job::new(Group::new(t, by, across, total, figures, loose)?)
         }
         _ => return Err(Error::BadOptions),
     })

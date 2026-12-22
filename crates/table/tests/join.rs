@@ -422,7 +422,9 @@ fn groups_match_a_plain_twin() {
         ];
         // By the month of the date, then the text.
         let by = vec![(2, Part::Month), (0, Part::All)];
-        let (got, unread) = run(Job::new(Group::new(&t, by, None, false, figures).unwrap()));
+        let (got, unread) = run(Job::new(
+            Group::new(&t, by, None, false, figures, false).unwrap(),
+        ));
         let mut order: Vec<(Cell, Cell)> = Vec::new();
         let mut groups: HashMap<(Cell, Cell), Vec<usize>> = HashMap::new();
         for id in (0..t.rows()).map(|i| t.id(i)) {
@@ -496,12 +498,13 @@ fn groups_match_a_plain_twin() {
                 Some((2, Part::Year)),
                 true,
                 vec![(Figure::Sum, 1), (Figure::Average, 1)],
+                false,
             )
             .unwrap();
             let wide = back(&run(Job::new(g)).0);
             let names = back(
                 &run(Job::new(
-                    Group::new(&t, vec![(2, Part::Year)], None, false, vec![]).unwrap(),
+                    Group::new(&t, vec![(2, Part::Year)], None, false, vec![], false).unwrap(),
                 ))
                 .0,
             );
@@ -513,6 +516,7 @@ fn groups_match_a_plain_twin() {
                     None,
                     false,
                     vec![(Figure::Sum, 1), (Figure::Average, 1)],
+                    false,
                 )
                 .unwrap();
                 back(&run(Job::new(g)).0)
@@ -554,6 +558,7 @@ fn totals_are_exact_where_doubles_are_not() {
         None,
         false,
         vec![(Figure::Sum, 0), (Figure::Sum, 1)],
+        false,
     )
     .unwrap();
     assert_eq!(
@@ -569,7 +574,7 @@ fn a_comma_stays_a_comma_and_wrong_figures_are_refused() {
         0,
         ReadSpec::number(b',', b'.'),
     );
-    let g = |f, c| Group::new(&t, vec![], None, false, vec![(f, c)]);
+    let g = |f, c| Group::new(&t, vec![], None, false, vec![(f, c)], false);
     assert_eq!(
         back(&run(Job::new(g(Figure::Sum, 0).unwrap())).0),
         [[cell("1234,75")]]
@@ -577,4 +582,43 @@ fn a_comma_stays_a_comma_and_wrong_figures_are_refused() {
     assert_eq!(g(Figure::Sum, 1).err(), Some(Error::BadOptions));
     assert_eq!(g(Figure::Rows, 9).err(), None);
     assert_eq!(g(Figure::Filled, 9).err(), Some(Error::BadOptions));
+}
+
+#[test]
+fn loose_groups_are_one_and_called_without_spaces() {
+    let mut t = table(&rows(&[
+        &[" Oslo", "1"],
+        &["OSLO ", "2"],
+        &["oslo", "3"],
+        &["Zürich", "4"],
+        &["ZÜRICH", "5"],
+        &["  ", "6"],
+        &["\0", "7"],
+    ]));
+    t = typed(&t, 1, ReadSpec::number(b'.', 0));
+    let g = |loose| {
+        back(
+            &run(Job::new(
+                Group::new(
+                    &t,
+                    vec![(0, Part::All)],
+                    None,
+                    false,
+                    vec![(Figure::Sum, 1)],
+                    loose,
+                )
+                .unwrap(),
+            ))
+            .0,
+        )
+    };
+    assert_eq!(g(false).len(), 7);
+    assert_eq!(
+        g(true),
+        [
+            [cell("Oslo"), cell("6")],
+            [cell("Zürich"), cell("9")],
+            [None, cell("13")]
+        ]
+    );
 }

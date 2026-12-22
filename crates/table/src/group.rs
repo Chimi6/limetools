@@ -11,6 +11,7 @@ use crate::hash;
 use crate::job::{Output, Work, part};
 use crate::number::{decimal, fifteen, mean};
 use crate::read::Data;
+use crate::text::{fold, trim};
 use crate::{Error, Result, filled, room};
 use std::rc::Rc;
 
@@ -116,6 +117,7 @@ fn name(day: i32, part: Part, out: &mut Vec<u8>) {
 /// Rows with the same cells in some columns have the same number.
 struct Keys {
     cols: Vec<(usize, Part)>,
+    loose: bool,
     set: Interner,
     /// The id of the first row of each.
     first: Vec<u32>,
@@ -126,10 +128,11 @@ struct Keys {
 enum Is<'a> {
     Blank,
     Value(i64),
-    Text(&'a [u8]),
+    Text(std::borrow::Cow<'a, [u8]>),
 }
 
-fn is<'a>(c: &'a Column, part: Part, r: usize) -> Is<'a> {
+/// `loose`: text without regard to case and outer spaces.
+fn is<'a>(c: &'a Column, part: Part, r: usize, loose: bool) -> Is<'a> {
     if c.blank(r) {
         return Is::Blank;
     }
@@ -157,16 +160,27 @@ fn is<'a>(c: &'a Column, part: Part, r: usize) -> Is<'a> {
             Data::Text => {}
         }
     }
-    Is::Text(c.text.get(r).unwrap_or_default())
+    let t = c.text.get(r).unwrap_or_default();
+    if !loose {
+        return Is::Text(t.into());
+    }
+    let mut low = Vec::new();
+    fold(trim(t), &mut low);
+    if low.is_empty() {
+        Is::Blank
+    } else {
+        Is::Text(low.into())
+    }
 }
 
 impl Keys {
-    fn new(t: &Table, cols: Vec<(usize, Part)>) -> Result<Keys> {
+    fn new(t: &Table, cols: Vec<(usize, Part)>, loose: bool) -> Result<Keys> {
         for &(c, _) in &cols {
             t.col(c)?;
         }
         Ok(Keys {
             cols,
+            loose,
             set: Interner::new()?,
             first: Vec::new(),
             codes: room(t.rows())?,
@@ -174,25 +188,25 @@ impl Keys {
     }
 
     fn row(&mut self, t: &Table, r: usize) -> Result<()> {
-        let cols = &self.cols;
+        let (cols, loose) = (&self.cols, self.loose);
         let h = cols
             .iter()
-            .fold(0, |h, &(c, p)| match is(&t.cols[c], p, r) {
+            .fold(0, |h, &(c, p)| match is(&t.cols[c], p, r, loose) {
                 Is::Blank => hash::mix(h, 1),
                 Is::Value(v) => hash::mix(hash::mix(h, 2), v as u64),
-                Is::Text(s) => hash::bytes(hash::mix(h, 3), s),
+                Is::Text(s) => hash::bytes(hash::mix(h, 3), &s),
             });
         let first = &self.first;
         let (k, new) = self.set.add(h, |k| {
             let o = first[k] as usize;
-            cols.iter().all(
-                |&(c, p)| match (is(&t.cols[c], p, r), is(&t.cols[c], p, o)) {
+            cols.iter().all(|&(c, p)| {
+                match (is(&t.cols[c], p, r, loose), is(&t.cols[c], p, o, loose)) {
                     (Is::Blank, Is::Blank) => true,
                     (Is::Value(a), Is::Value(b)) => a == b,
                     (Is::Text(a), Is::Text(b)) => a == b,
                     _ => false,
-                },
-            )
+                }
+            })
         })?;
         if new {
             self.first.push(r as u32);
@@ -218,7 +232,8 @@ struct Running {
 /// column for each key, with the first row's text (or the date's part), then
 /// one for each figure. With `across`, each figure has a column for each
 /// different value of that column instead, in the order they appear, and
-/// one over all of them when `total`.
+/// one over all of them when `total`. `loose`: keys that differ only in case
+/// and outer spaces are one, called as the first is, without the spaces.
 pub struct Group {
     table: Table,
     by: Keys,
@@ -244,6 +259,7 @@ impl Group {
         across: Option<(usize, Part)>,
         total: bool,
         figures: Vec<(Figure, usize)>,
+        loose: bool,
     ) -> Result<Group> {
         for &(f, c) in &figures {
             if f != Figure::Rows {
@@ -267,8 +283,8 @@ impl Group {
             return Err(Error::TooLarge);
         }
         Ok(Group {
-            by: Keys::new(t, by)?,
-            across: across.map(|a| Keys::new(t, vec![a])).transpose()?,
+            by: Keys::new(t, by, loose)?,
+            across: across.map(|a| Keys::new(t, vec![a], loose)).transpose()?,
             table: t.clone(),
             total: total && across.is_some(),
             figures,
@@ -347,9 +363,9 @@ impl Group {
                     continue;
                 }
                 if f == Figure::Different {
-                    let h = match is(col, Part::All, id) {
+                    let h = match is(col, Part::All, id, false) {
                         Is::Value(v) => hash::mix(hash::mix(k as u64, 2), v as u64),
-                        Is::Text(s) => hash::bytes(hash::mix(k as u64, 3), s),
+                        Is::Text(s) => hash::bytes(hash::mix(k as u64, 3), &s),
                         Is::Blank => continue,
                     };
                     let at = &r.seen_at;
@@ -357,7 +373,10 @@ impl Group {
                     let (_, new) = set.add(h, |x| {
                         let (g, o) = at[x];
                         g as usize == k
-                            && match (is(col, Part::All, id), is(col, Part::All, o as usize)) {
+                            && match (
+                                is(col, Part::All, id, false),
+                                is(col, Part::All, o as usize, false),
+                            ) {
                                 (Is::Value(a), Is::Value(b)) => a == b,
                                 (Is::Text(a), Is::Text(b)) => a == b,
                                 _ => false,
@@ -492,7 +511,14 @@ impl Group {
             }
             match day(col, id).filter(|_| p != Part::All) {
                 Some(d) => name(d, p, out),
-                None => out.extend_from_slice(col.text.get(id).unwrap_or_default()),
+                None => {
+                    let t = col.text.get(id).unwrap_or_default();
+                    let t = if self.by.loose { trim(t) } else { t };
+                    if t.is_empty() {
+                        return false;
+                    }
+                    out.extend_from_slice(t);
+                }
             }
             true
         })

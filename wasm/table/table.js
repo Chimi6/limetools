@@ -348,7 +348,8 @@ export class TableModule {
    * where `part` of a date is "year", "quarter", "month", "week" or "day";
    * `make`: `{ fn, col }`, one of FIGURES. Keys come in the order they
    * appear. With `across` each figure has a column for each of its values,
-   * and with `total` one over all.
+   * and with `total` one over all. `loose`: keys that differ only in case
+   * and outer spaces are one.
    */
   group(table, o) {
     const key = (k) => {
@@ -366,6 +367,7 @@ export class TableModule {
       if (f < 0) throw new TableError("bad-options", `no figure ${m.fn}`);
       w.u8(f).u32(m.col ?? 0);
     }
+    w.u8(!!o.loose);
     return this.job(20, table, w);
   }
 
