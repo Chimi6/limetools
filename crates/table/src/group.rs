@@ -4,7 +4,7 @@
 //! left out of its figures, and can be counted beside them
 //! ([`Figure::Unread`]).
 
-use crate::column::{CHUNK, ChunkBuilder, Column, Table, TextCol};
+use crate::column::{CHUNK, Chunk, ChunkBuilder, Column, Table, TextCol};
 use crate::date::{civil, days, iso_date};
 use crate::distinct::Interner;
 use crate::hash;
@@ -228,8 +228,12 @@ pub struct Group {
     at: usize,
     f: usize,
     now: Option<Running>,
-    /// Finished columns.
+    /// The figure is worked out, and is being written.
+    writing: bool,
+    /// Finished columns, and the one that is being written.
     made: Vec<TextCol>,
+    text: TextCol,
+    keys: Vec<TextCol>,
     unread: u64,
 }
 
@@ -271,7 +275,10 @@ impl Group {
             at: 0,
             f: 0,
             now: None,
+            writing: false,
             made: Vec::new(),
+            text: TextCol::default(),
+            keys: Vec::new(),
             unread: 0,
         })
     }
@@ -417,65 +424,83 @@ impl Group {
         Ok(())
     }
 
-    /// One figure's columns.
-    fn write(&self, r: &Running, f: Figure, c: usize) -> Result<Vec<TextCol>> {
+    /// The next chunk of a figure's column `s`.
+    fn write(&self, r: &Running, f: Figure, c: usize, s: usize) -> Result<Rc<Chunk>> {
         let slots = self.slots();
         let v = self.table.cols.get(c).and_then(|c| c.values.as_ref());
         let mark = v.map_or(b'.', |v| v.spec.mark);
-        (0..slots)
-            .map(|s| {
-                column(self.by.first.len(), |g, out| {
-                    let k = g * slots + s;
-                    let n = r.n[k];
-                    let from = out.len();
-                    match f {
-                        // Nobody met here: blank, not nought.
-                        Figure::Rows | Figure::Filled | Figure::Different | Figure::Unread
-                            if n == 0 && self.across.is_some() =>
-                        {
-                            return false;
-                        }
-                        Figure::Rows | Figure::Filled | Figure::Different | Figure::Unread => {
-                            out.extend_from_slice(n.to_string().as_bytes());
-                            return true;
-                        }
-                        _ if n == 0 => return false,
-                        Figure::Least | Figure::Most => {
-                            let t = self.table.cols[c].text.get(r.best[k] as usize);
-                            out.extend_from_slice(t.unwrap_or_default());
-                            return true;
-                        }
-                        Figure::Sum | Figure::Average => match v.map(|v| &v.data) {
-                            Some(Data::Exact(_, scale)) => {
-                                let s = if f == Figure::Sum {
-                                    fixed(r.exact[k], *scale, v.map_or(0, |v| v.decimals))
-                                } else {
-                                    mean(r.exact[k], *scale, u64::from(n)).unwrap_or_default()
-                                };
-                                out.extend_from_slice(s.as_bytes());
-                            }
-                            _ => {
-                                let x = r.sum[k].0 + r.sum[k].1;
-                                let x = if f == Figure::Sum {
-                                    x
-                                } else {
-                                    x / f64::from(n)
-                                };
-                                out.extend_from_slice(fifteen(x).as_bytes());
-                            }
-                        },
+        chunk(self.by.first.len(), self.text.chunks.len(), |g, out| {
+            let k = g * slots + s;
+            let n = r.n[k];
+            let from = out.len();
+            match f {
+                // Nobody met here: blank, not nought.
+                Figure::Rows | Figure::Filled | Figure::Different | Figure::Unread
+                    if n == 0 && self.across.is_some() =>
+                {
+                    return false;
+                }
+                Figure::Rows | Figure::Filled | Figure::Different | Figure::Unread => {
+                    out.extend_from_slice(n.to_string().as_bytes());
+                    return true;
+                }
+                _ if n == 0 => return false,
+                Figure::Least | Figure::Most => {
+                    let t = self.table.cols[c].text.get(r.best[k] as usize);
+                    out.extend_from_slice(t.unwrap_or_default());
+                    return true;
+                }
+                Figure::Sum | Figure::Average => match v.map(|v| &v.data) {
+                    Some(Data::Exact(_, scale)) => {
+                        let s = if f == Figure::Sum {
+                            fixed(r.exact[k], *scale, v.map_or(0, |v| v.decimals))
+                        } else {
+                            mean(r.exact[k], *scale, u64::from(n)).unwrap_or_default()
+                        };
+                        out.extend_from_slice(s.as_bytes());
                     }
-                    if mark != b'.' {
-                        for b in &mut out[from..] {
-                            if *b == b'.' {
-                                *b = mark;
-                            }
-                        }
+                    _ => {
+                        let x = r.sum[k].0 + r.sum[k].1;
+                        let x = if f == Figure::Sum {
+                            x
+                        } else {
+                            x / f64::from(n)
+                        };
+                        out.extend_from_slice(fifteen(x).as_bytes());
                     }
-                    true
-                })
-            })
-            .collect()
+                },
+            }
+            if mark != b'.' {
+                for b in &mut out[from..] {
+                    if *b == b'.' {
+                        *b = mark;
+                    }
+                }
+            }
+            true
+        })
+    }
+
+    /// The next chunk of a key's column.
+    fn write_key(&self, k: usize) -> Result<Rc<Chunk>> {
+        let (c, p) = self.by.cols[k];
+        let col = &self.table.cols[c];
+        chunk(self.by.first.len(), self.text.chunks.len(), |g, out| {
+            let id = self.by.first[g] as usize;
+            if col.blank(id) {
+                return false;
+            }
+            match day(col, id).filter(|_| p != Part::All) {
+                Some(d) => name(d, p, out),
+                None => out.extend_from_slice(col.text.get(id).unwrap_or_default()),
+            }
+            true
+        })
+    }
+
+    /// Whether the column being written has all its chunks.
+    fn full(&self) -> bool {
+        self.text.chunks.len() * CHUNK >= self.by.first.len()
     }
 }
 
@@ -496,19 +521,21 @@ fn fixed(m: i128, scale: u32, decimals: u32) -> String {
     s
 }
 
-fn column(rows: usize, mut cell: impl FnMut(usize, &mut Vec<u8>) -> bool) -> Result<TextCol> {
-    let mut t = TextCol::default();
+/// The `k`-th chunk of a column of `rows` cells.
+fn chunk(
+    rows: usize,
+    k: usize,
+    mut cell: impl FnMut(usize, &mut Vec<u8>) -> bool,
+) -> Result<Rc<Chunk>> {
     let mut b = ChunkBuilder::default();
-    for from in (0..rows).step_by(CHUNK) {
-        let n = CHUNK.min(rows - from);
-        for i in 0..n {
-            if cell(from + i, b.bytes()) {
-                b.end(i)?;
-            }
+    let from = k * CHUNK;
+    let n = CHUNK.min(rows - from);
+    for i in 0..n {
+        if cell(from + i, b.bytes()) {
+            b.end(i)?;
         }
-        t.chunks.push(Rc::new(b.seal(n)));
     }
-    Ok(t)
+    Ok(Rc::new(b.seal(n)))
 }
 
 impl Work for Group {
@@ -530,7 +557,18 @@ impl Work for Group {
             return Ok(false);
         }
         let Some(&(f, c)) = self.figures.get(self.f) else {
-            return Ok(true);
+            // The keys come last, when everything else is known to fit.
+            if self.keys.len() == self.by.cols.len() {
+                return Ok(true);
+            }
+            if !self.full() {
+                let made = self.write_key(self.keys.len())?;
+                self.text.chunks.push(made);
+            }
+            if self.full() {
+                self.keys.push(std::mem::take(&mut self.text));
+            }
+            return Ok(self.keys.len() == self.by.cols.len());
         };
         if self.by.first.len().saturating_mul(self.slots()) > 200_000_000
             || self.by.cols.len() + self.figures.len() * self.slots() > crate::MAX_COLS
@@ -541,17 +579,32 @@ impl Work for Group {
             Some(r) => r,
             None => self.begin(f, c)?,
         };
-        self.rows(&mut r, f, c, to)?;
-        self.at = to;
-        if to < rows {
+        if !self.writing {
+            self.rows(&mut r, f, c, to)?;
+            self.at = to;
+            self.writing = to == rows;
             self.now = Some(r);
             return Ok(false);
         }
-        let made = self.write(&r, f, c)?;
-        self.made.extend(made);
+        let first = self.by.cols.len();
+        let done = |g: &Group| g.made.len() - g.f * g.slots();
+        if done(self) < self.slots() {
+            if !self.full() {
+                let made = self.write(&r, f, c, done(self))?;
+                self.text.chunks.push(made);
+            }
+            if self.full() {
+                self.made.push(std::mem::take(&mut self.text));
+            }
+        }
+        if done(self) < self.slots() {
+            self.now = Some(r);
+            return Ok(false);
+        }
+        self.writing = false;
         self.at = 0;
         self.f += 1;
-        Ok(self.f == self.figures.len())
+        Ok(self.f == self.figures.len() && first == 0)
     }
 
     fn progress(&self) -> f32 {
@@ -565,25 +618,10 @@ impl Work for Group {
     }
 
     fn finish(self: Box<Self>) -> Result<(Output, u64)> {
-        let first = &self.by.first;
-        let mut cols = Vec::new();
-        for &(c, p) in &self.by.cols {
-            let col = &self.table.cols[c];
-            cols.push(column(first.len(), |g, out| {
-                let id = first[g] as usize;
-                if col.blank(id) {
-                    return false;
-                }
-                match day(col, id).filter(|_| p != Part::All) {
-                    Some(d) => name(d, p, out),
-                    None => out.extend_from_slice(col.text.get(id).unwrap_or_default()),
-                }
-                true
-            })?);
-        }
+        let mut cols = self.keys;
         cols.extend(self.made);
         let t = Table {
-            base: first.len(),
+            base: self.by.first.len(),
             view: None,
             cols: cols.into_iter().map(|c| Rc::new(Column::new(c))).collect(),
         };
