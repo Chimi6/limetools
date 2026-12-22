@@ -154,9 +154,9 @@ pub fn sniff(head: &[u8], whole: bool) -> Sniff {
         let r = &body[at];
         let filled = r.iter().filter(|c| !trim(c).is_empty()).count();
         let values = r.iter().filter(|c| value_like(c)).count();
-        // A header row names things: no values in most of it, and mostly
-        // filled (an unnamed index column is common).
-        header = filled * 5 >= r.len() * 4 && values * 2 < r.len().max(1);
+        // A header row names things: few values in it, and half of it or
+        // more filled (columns without a name are common).
+        header = filled * 2 >= r.len() && values * 2 < filled;
         if header && columns == 1 {
             // One column of words has a header only if the rest differs.
             header = body.len() == at + 1

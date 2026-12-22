@@ -9,7 +9,7 @@ swedish groups, no-break space	-	kind=number ask=false mark=, group=space	1 234
 french groups, narrow no-break space	-	kind=number ask=false mark=, group=space	1 234,5¦7,1
 swiss groups	-	kind=number ask=false mark=. group='	1'234.50¦7
 indian groups	-	kind=number ask=false mark=. group=,	12,34,567.00¦7
-1,234 alone asks	-	kind=number ask=true mark=. group=, example=1	1,234¦5,678
+1,234 alone asks	-	kind=number ask=true mark=. group=, example=1,234	1,234¦5,678
 1,234 alone with a comma hint	comma	kind=number ask=true mark=, group=none	1,234¦5,678
 1.234 alone asks	comma	kind=number ask=true mark=, group=.	1.234¦5.678
 two groups settle it	-	kind=number ask=false mark=. group=,	1,234,567¦5,678

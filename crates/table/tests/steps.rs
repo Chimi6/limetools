@@ -851,8 +851,10 @@ fn readings_fixture() {
                 + k.len()
                 + 3;
             let s = &g[at..];
-            let end = s.find([',', '}']).unwrap();
-            s[..end].trim_matches('"').to_string()
+            match s.strip_prefix('"') {
+                Some(s) => s[..s.find('"').unwrap()].to_string(),
+                None => s[..s.find([',', '}']).unwrap()].to_string(),
+            }
         };
         for w in want.split(' ') {
             let (k, v) = w.split_once('=').unwrap();
