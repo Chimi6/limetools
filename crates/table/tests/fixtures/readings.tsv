@@ -1,0 +1,61 @@
+# Columns and what they are read as. The same file is in LimeKit (src/lib/data/fixtures) and both sides test it.
+# name, hints (comma, month), fields of the guess, cells split by ¦ (∅ missing)
+plain numbers	-	kind=number ask=false mark=. group=none	1¦2¦30
+decimal point	-	kind=number ask=false mark=. group=none	1.5¦2¦30.25
+decimal comma	-	kind=number ask=false mark=, group=none	1,5¦2¦30,25
+english groups	-	kind=number ask=false mark=. group=,	1,234.56¦7¦1,234,567
+german groups	-	kind=number ask=false mark=, group=.	1.234,56¦7
+swedish groups, no-break space	-	kind=number ask=false mark=, group=space	1 234,5¦7
+french groups, narrow no-break space	-	kind=number ask=false mark=, group=space	1 234,5¦7,1
+swiss groups	-	kind=number ask=false mark=. group='	1'234.50¦7
+indian groups	-	kind=number ask=false mark=. group=,	12,34,567.00¦7
+1,234 alone asks	-	kind=number ask=true mark=. group=, example=1	1,234¦5,678
+1,234 alone with a comma hint	comma	kind=number ask=true mark=, group=none	1,234¦5,678
+1.234 alone asks	comma	kind=number ask=true mark=, group=.	1.234¦5.678
+two groups settle it	-	kind=number ask=false mark=. group=,	1,234,567¦5,678
+whole numbers with spaces	comma	kind=number ask=false group=space	1 234¦5
+mixed marks	-	kind=text near=number why=mixed-marks	1.5¦2,25¦3.75¦4,5
+leading zeros	-	kind=text why=codes	007¦012¦100
+zero and 0.5 are numbers	-	kind=number	0¦0.5
+post codes, few with zeros	-	kind=text why=codes	70726¦84397¦00123¦55555
+16 digits	-	kind=text why=codes	4111111111111111¦4111111111111112
+19 digits	-	kind=text why=codes	9007199254740993000
+15 digits	-	kind=number	123456789012345
+long fractions are numbers	-	kind=number mark=.	0.30000000000000004¦1.1
+1E5 is a code	-	kind=text why=codes	1E5¦2E7
+1E5 among numbers	-	kind=text why=codes	1E5¦12¦13
+scientific	-	kind=number mark=.	1.5E+05¦2.25e-3
+phone numbers	-	kind=text why=codes	+46701234567¦+46707654321
+signs	-	kind=number	-5¦+5¦−5¦5-¦(5)
+one currency	-	kind=number mark=.	$5.00¦-$7.50¦$ 1.25
+currency after	-	kind=number mark=,	5,00 kr¦7,50 kr
+mixed currencies	-	kind=text near=number why=mixed-currency	$5.00¦€5.00
+percent	-	kind=number percent=true	5%¦12.5 %
+percent and not	-	kind=text near=number why=mixed-percent	5%¦12
+blank words	-	kind=number	5¦N/A¦-¦7¦∅
+NA is a country	-	kind=text	SE¦NA¦NO
+one bad cell in twenty	-	kind=text near=number why=nearly misfits=1	1¦1¦1¦1¦1¦1¦1¦1¦1¦1¦1¦1¦1¦1¦1¦1¦1¦1¦1¦1¦x
+one bad cell in three	-	kind=text near=text	1¦2¦x
+iso dates	-	kind=date order=ymd ask=false	2026-03-04¦2026-12-31
+day first	-	kind=date order=dmy ask=false	03/04/2026¦31/12/2026
+month first	-	kind=date order=mdy ask=false	03/04/2026¦12/31/2026
+either way asks	-	kind=date order=dmy ask=true example=03/04/2026	03/04/2026¦05/06/2026
+either way with a month hint	month	kind=date order=mdy ask=true	03/04/2026¦05/06/2026
+same day and month does not ask	-	kind=date ask=false	04/04/2026¦05/05/2026
+both orders	-	kind=text near=date why=mixed-order	31/12/2026¦12/31/2026
+two-digit years	-	kind=date order=dmy shortYear=true	31.12.29¦1.2.30
+month names	-	kind=date order=dmy names=true ask=false	4 mars 2026¦15 août 2026
+month name first	-	kind=date order=mdy names=true	Mar 4, 2026¦Aug 15, 2026
+impossible dates	-	kind=text	30/02/2026¦31/02/2026
+date and time	-	kind=datetime order=ymd offset=null	2026-03-04 13:05¦2026-03-04
+one offset	-	kind=datetime order=ymd offset=60	2026-03-04T13:05:09+01:00¦2026-04-04T13:05:09+01:00
+mixed offsets	-	kind=text near=datetime why=mixed-offsets	2026-03-04T13:05:09+01:00¦2026-04-04T13:05:09+02:00
+zulu	-	kind=datetime offset=0	2026-03-04T13:05:09Z
+times stay text	-	kind=text	09:30:00¦10:15:00
+yes and no	-	kind=bool yes=yes no=no	yes¦No¦YES
+swedish yes and no	-	kind=bool yes=ja no=nej	Ja¦Nej
+only yes	-	kind=text	yes¦yes
+0 and 1 are numbers	-	kind=number	0¦1
+yes, no and maybe	-	kind=text	yes¦no¦maybe
+nothing	-	kind=text filled=0	∅¦∅
+words	-	kind=text near=text why=	Oslo¦Paris

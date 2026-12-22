@@ -1,0 +1,20 @@
+[package]
+name = "limetools-table-wasm"
+version = "0.1.0"
+description = "The table module as a dependency-free WebAssembly module"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish = false
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+table = { package = "limetools-table", path = "../../crates/table" }
+
+[lints.rust]
+# `#[unsafe(no_mangle)]` on the exports, and the counting allocator in
+# src/heap.rs, which says why it holds.
+unsafe_code = "allow"

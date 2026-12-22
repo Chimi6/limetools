@@ -1,0 +1,18 @@
+[package]
+name = "limetools-table"
+version = "0.1.0"
+description = "A column store for big tables in the browser: CSV in and out, type reading that never changes the text, filter, sort, clean"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+keywords = ["csv", "table", "columnar", "wasm"]
+categories = ["parser-implementations", "wasm"]
+publish = false
+
+[lib]
+name = "table"
+
+[lints]
+workspace = true
