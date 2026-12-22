@@ -16,6 +16,8 @@ use table::sort::{Key, Sort};
 use table::stats::Stats;
 use table::{Error, Job, Kind, Output, ReadSpec, Table};
 
+type Row = Vec<Option<Vec<u8>>>;
+
 const WORDS: &[&str] = &[
     "Oslo",
     "oslo",
@@ -172,7 +174,7 @@ fn filters_match_a_plain_twin() {
     for n in sizes() {
         let rows = random(&mut rng, n);
         let t = shuffled(&mut rng, &money(&table(&rows)));
-        let keep = |code: &[u8], f: &dyn Fn(&Vec<Option<Vec<u8>>>) -> bool| {
+        let keep = |code: &[u8], f: &dyn Fn(&Row) -> bool| {
             let (got, gone) = run(Job::new(Filter::new(&t, code).unwrap()));
             let want: Vec<u32> = (0..t.rows())
                 .map(|i| t.id(i) as u32)
@@ -743,7 +745,7 @@ fn readers_survive_anything() {
             s[k] = rng.next() as u8;
         }
         formula_like(&s);
-        for mark in [b'.', b','] {
+        for mark in *b".," {
             for group in [0, b' ', b'\'', if mark == b'.' { b',' } else { b'.' }] {
                 let spec = ReadSpec::number(mark, group);
                 let mut out = Vec::new();
@@ -899,8 +901,9 @@ fn guess_and_read_agree() {
         let has = |s: &str| g.contains(s);
         let mut spec = if has("\"kind\":\"number\"") {
             let mark = if has("\"mark\":44") { b',' } else { b'.' };
-            let group = [b',', b'.', b' ', b'\'']
-                .into_iter()
+            let group = b",. '"
+                .iter()
+                .copied()
                 .find(|b| has(&format!("\"group\":{b},")))
                 .unwrap_or(0);
             ReadSpec::number(mark, group)
@@ -923,4 +926,78 @@ fn guess_and_read_agree() {
             back(&t)
         );
     }
+}
+
+/// Few values, each in many rows, over several chunks: the count of the
+/// first one alone must not end the search.
+#[test]
+fn guesses_with_many_rows() {
+    for (cells, want) in [
+        (["4", "5", "1"], "\"kind\":\"number\""),
+        (
+            ["03/04/2026", "05/04/2026", "31/12/2026"],
+            "\"order\":\"dmy\"",
+        ),
+        (["Oslo", "Paris", "5"], "\"near\":\"text\""),
+    ] {
+        let col: Rows = (0..150_000).map(|i| vec![cell(cells[i % 3])]).collect();
+        let g = json(Job::new(
+            GuessWork::new(&table(&col), 0, Hints::default()).unwrap(),
+        ));
+        assert!(g.contains(want), "{g}");
+    }
+}
+
+/// `collation.tsv`: weights LimeKit made from the browser's collator, and
+/// words in the collator's order.
+#[test]
+fn weights_give_the_collators_order() {
+    let f = include_str!("fixtures/collation.tsv");
+    let mut n = 0;
+    for line in f.lines().filter(|l| !l.starts_with('#')) {
+        let p: Vec<&str> = line.split('\t').collect();
+        let [lang, weights, words] = p[..] else {
+            panic!("{line}")
+        };
+        let mut w: Vec<u8> = Vec::new();
+        let list: Vec<&str> = weights.split(' ').collect();
+        w.extend((list.len() as u32).to_le_bytes());
+        for e in list {
+            // The character may be a colon itself: weights have none.
+            let (text, ws) = e.rsplit_once(':').unwrap();
+            w.extend((text.len() as u32).to_le_bytes());
+            w.extend(text.as_bytes());
+            let ws: Vec<&str> = ws.split(';').filter(|s| !s.is_empty()).collect();
+            w.extend((ws.len() as u32).to_le_bytes());
+            for x in ws.iter().flat_map(|x| x.split(',')) {
+                w.extend(x.parse::<u32>().unwrap().to_le_bytes());
+            }
+        }
+        let weights = table::sort::Weights::from_wire(&mut table::wire::Wire::new(&w)).unwrap();
+        let words: Vec<&str> = words.split(' ').collect();
+        for (i, a) in words.iter().enumerate() {
+            for b in &words[i + 1..] {
+                assert_ne!(
+                    weights.compare(a, b),
+                    std::cmp::Ordering::Greater,
+                    "{lang}: {a} {b}"
+                );
+            }
+        }
+        // And through the sort itself, from the wrong end.
+        let col: Rows = words.iter().rev().map(|w| vec![cell(w)]).collect();
+        let keys = vec![Key {
+            col: 0,
+            desc: false,
+            weights: Some(Rc::new(weights)),
+        }];
+        let (got, _) = run(Job::new(Sort::new(&table(&col), keys).unwrap()));
+        let got: Vec<String> = back(&got)
+            .into_iter()
+            .map(|mut r| String::from_utf8(r[0].take().unwrap()).unwrap())
+            .collect();
+        assert_eq!(got, words, "{lang}");
+        n += 1;
+    }
+    assert!(n >= 15);
 }

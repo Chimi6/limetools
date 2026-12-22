@@ -5,6 +5,19 @@ Update this file in the same commit as the change it describes.
 
 ## Now
 
+- 2026-12-22: **table 0.1.0** (`crates/table`, `wasm/table`, branch `table`,
+  not yet released): the engine of LimeKit's Data Studio (its
+  `docs/plans/2026-12-22-data-studio-plan.md`, §5 to §10).
+  - Text is kept as read; types are readings beside it. Columns in chunks
+    of 65,536 rows (dictionary, plain, or sparse), tables as shared columns
+    and a list of rows, long work as jobs.
+  - Measured (node 26, busy machine): a million rows of 12 columns, 118 MB,
+    read in 0.6 s, guessed in 0.15 s, held in 100 MB; table in
+    `crates/table/README.md`.
+  - The text weights are made by LimeKit (`src/lib/data/collate.ts`);
+    `tests/fixtures/*.tsv` are shared with it: change both copies.
+  - Module 314,544 bytes, 126,387 gzipped, 107 KB brotli, budget 320,000.
+
 - 2026-12-22: **pdf 0.3.0** (branch `pdf-forms`, not yet released): forms
   and bookmarks.
   - `carry` (both builds): the field tree rebuilt around copied widgets,

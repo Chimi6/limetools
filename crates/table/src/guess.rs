@@ -263,13 +263,14 @@ impl Evidence {
             self.words = false;
             return;
         }
+        // What came before this value: it may stand for many cells itself.
+        let before = self.filled;
         self.filled += n;
         if self.words {
             self.word(t);
         }
         // Far past any hope of a type, stop looking.
-        let filled = self.filled;
-        let hopeless = |fit: u64| filled > 10_000 && fit * 2 < filled;
+        let hopeless = |fit: u64| before > 10_000 && fit * 2 < before;
         let digit = t.iter().take(400).any(u8::is_ascii_digit);
         if !digit {
             return;
@@ -300,16 +301,10 @@ impl Evidence {
 
     fn number(&mut self, t: &[u8], n: u64) {
         let mut d = Digits::default();
-        let mut fit = 0u8;
-        let mut grouped = 0u8;
-        let mut shape = None;
-        for (k, &(mark, group)) in MARKS.iter().enumerate() {
-            if let Some(s) = number::parse(t, mark, group, true, &mut d) {
-                fit |= 1 << k;
-                grouped |= u8::from(s.grouped) << k;
-                shape = Some((s.currency.map(<[u8]>::to_vec), s.percent));
-            }
-        }
+        let (fit, grouped, shape) = match simple(t) {
+            Some(fit) => (fit, 0, Some((None, false))),
+            None => readings(t, &mut d),
+        };
         let Some((currency, percent)) = shape else {
             let lenient = MARKS
                 .iter()
@@ -512,6 +507,44 @@ impl Evidence {
     }
 }
 
+/// Which of [`MARKS`] take `t`, which of those saw it grouped, and its
+/// currency and whether it is a percentage.
+#[allow(clippy::type_complexity)]
+fn readings(t: &[u8], d: &mut Digits) -> (u8, u8, Option<(Option<Vec<u8>>, bool)>) {
+    let (mut fit, mut grouped, mut shape) = (0, 0, None);
+    for (k, &(mark, group)) in MARKS.iter().enumerate() {
+        if let Some(s) = number::parse(t, mark, group, true, d) {
+            fit |= 1 << k;
+            grouped |= u8::from(s.grouped) << k;
+            shape = Some((s.currency.map(<[u8]>::to_vec), s.percent));
+        }
+    }
+    (fit, grouped, shape)
+}
+
+/// The same answer at once for the commonest numbers: digits, perhaps a
+/// minus, and perhaps a point whose decimals can be no group of three.
+fn simple(t: &[u8]) -> Option<u8> {
+    let s = t.strip_prefix(b"-").unwrap_or(t);
+    let whole = s
+        .iter()
+        .position(|b| !b.is_ascii_digit())
+        .unwrap_or(s.len());
+    if whole == 0 || whole > 15 || (whole > 1 && s[0] == b'0') {
+        return None;
+    }
+    let (point, rest) = match s[whole..].split_first() {
+        None => return Some(POINT | COMMA),
+        Some(x) => x,
+    };
+    let plain = *point == b'.'
+        && !rest.is_empty()
+        && rest.len() != 3
+        && rest.len() < 100
+        && rest.iter().all(u8::is_ascii_digit);
+    plain.then_some(POINT)
+}
+
 /// Day first and month first give the same date (`04/04/2026`).
 fn same_day(t: &[u8], months: &Months) -> bool {
     date(t, Order::Dmy, months, true).map(|m| m.days)
@@ -574,5 +607,44 @@ impl Work for GuessWork {
     fn finish(mut self: Box<Self>) -> Result<(Output, u64)> {
         let e = self.evidence.take().ok_or(Error::BadHandle)?;
         Ok((Output::Json(e.guess().to_json()), 0))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_short_way_agrees() {
+        let bits = [
+            "0",
+            "7",
+            "12",
+            "123",
+            "999999999999999",
+            "-",
+            ".",
+            ",",
+            "+",
+            " ",
+            "%",
+            "5.50",
+        ];
+        let mut met = 0;
+        for a in bits {
+            for b in bits {
+                for c in bits {
+                    for e in bits {
+                        let t = [a, b, c, e].concat();
+                        if let Some(fit) = simple(t.as_bytes()) {
+                            met += 1;
+                            let (f, g, s) = readings(t.as_bytes(), &mut Digits::default());
+                            assert_eq!((f, g, s), (fit, 0, Some((None, false))), "{t}");
+                        }
+                    }
+                }
+            }
+        }
+        assert!(met > 200, "{met}");
     }
 }

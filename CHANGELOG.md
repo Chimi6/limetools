@@ -7,6 +7,25 @@ cut from. Every change a user can see adds a line under Unreleased.
 
 ## [Unreleased]
 
+## [table 0.1.0] - 2026-12-22
+
+A new module: tables of millions of rows, for LimeKit's Data Studio. 315 KB
+(126 KB gzipped); budget 320,000.
+
+### Added
+
+- A streaming CSV reader into columns, a sniffer (separator, title rows,
+  header), and writers for CSV and JSON. A file that quotes only where
+  needed, or everywhere, comes back byte for byte.
+- Text kept as read, with numbers (exact decimals), dates, dates and times
+  and yes/no as readings beside it; guessing over every row, with the cases
+  to ask about marked.
+- Filter, stable sort (text by the browser's collation, through weights),
+  different values, remove copies, replace, trim, split, merge, fill, edit
+  cells, drop rows, summaries, find; each a job done a piece at a time.
+- `table.js`, `Program` for conditions, a memory limit that ends in an
+  error.
+
 ## [pdf 0.3.0] - 2026-12-22
 
 Forms: filled in, drawn, flattened, and no longer lost when pages are

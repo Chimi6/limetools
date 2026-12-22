@@ -1,0 +1,19 @@
+# Words in the order Intl.Collator (numeric) gives them, and the weights src/lib/data/collate.ts made for their characters.
+# The same file is in LimeKit (src/lib/data/fixtures) and limetools (crates/table/tests/fixtures): LimeKit checks the weights and the order against the browser's collator, limetools that the weights give the order.
+# language, weights (character:letter,accent,case;... separated by spaces), words
+sv	0:1,0,0 a:2,0,0 b:3,0,0 e:4,0,0 E:4,0,1 é:4,1,0 g:5,0,0 i:6,0,0 k:7,0,0 l:8,0,0 m:9,0,0 n:10,0,0 o:11,0,0 p:12,0,0 r:13,0,0 R:13,0,1 s:14,0,0 u:15,0,0 z:16,0,0 Z:16,0,1 å:17,0,0 ä:18,0,0 Ä:18,0,1 ö:19,0,0	apa bil ek Ek élan resume Resume résumé zebra zoo Zorn åka ål ängel Äpple öl
+de	0:1,0,0 a:2,0,0 A:2,0,1 Ä:2,1,0 b:3,0,0 c:4,0,0 e:5,0,0 f:6,0,0 h:7,0,0 i:8,0,0 l:9,0,0 M:10,0,0 n:11,0,0 o:12,0,0 ö:12,1,0 Ö:12,1,1 p:13,0,0 r:14,0,0 s:15,0,0 S:15,0,1 t:16,0,0 u:17,0,0 ü:17,1,0 Z:18,0,0 ß:15,1000,0;15,1000,0	Apfel Äpfel Mueller Muller Müller ob öl Öl Strasse Straße Straßen Zürich
+cs	0:1,0,0 a:2,0,0 A:2,0,1 á:2,1,0 b:3,0,0 c:4,0,0 C:4,0,1 č:5,0,0 d:6,0,0 e:7,0,0 h:8,0,0 H:8,0,1 ch:9,0,0 cH:9,0,1 Ch:9,0,2 CH:9,0,3 i:10,0,0 k:11,0,0 l:12,0,0 o:13,0,0 r:14,0,0 s:15,0,0 š:16,0,0 t:17,0,0 T:17,0,1 u:18,0,0 v:19,0,0 z:20,0,0 ž:21,0,0	cas cihla čas dub hora hrad chata Chata CHATA švestka zebra žába
+tr	0:1,0,0 a:2,0,0 c:3,0,0 ç:4,0,0 e:5,0,0 ı:6,0,0 I:6,0,1 i:7,0,0 İ:7,0,1 k:8,0,0 l:9,0,0 m:10,0,0 r:11,0,0 s:12,0,0 ş:13,0,0 t:14,0,0 y:15,0,0 z:16,0,0	cay çay ışık ıtır Izmir isik İzmir sal şeker
+es	0:1,0,0 a:2,0,0 á:2,1,0 b:3,0,0 e:4,0,0 i:5,0,0 l:6,0,0 m:7,0,0 n:8,0,0 ñ:9,0,0 o:10,0,0 r:11,0,0 u:12,0,0 z:13,0,0	arbol árbol llama lomo luz nino niño nube ñu zorro
+pl	0:1,0,0 a:2,0,0 ą:3,0,0 b:4,0,0 d:5,0,0 e:6,0,0 ę:7,0,0 i:8,0,0 l:9,0,0 ł:10,0,0 o:11,0,0 ó:12,0,0 r:13,0,0 z:14,0,0 ź:15,0,0 ż:16,0,0	lodz lód łódź zab ząb źrebię żaba
+hu	0:1,0,0 a:2,0,0 á:2,1,0 b:3,0,0 c:4,0,0 cS:5,0,0 cs:6,0,0 Cs:6,0,1 CS:6,0,2 d:7,0,0 dZ:8,0,0 dz:9,0,0 Dz:9,0,1 DZ:9,0,2 e:10,0,0 g:11,0,0 gY:12,0,0 gy:13,0,0 Gy:13,0,1 GY:13,0,2 k:14,0,0 o:15,0,0 ő:16,0,0 r:17,0,0 s:18,0,0 sZ:19,0,0 sz:20,0,0 Sz:20,0,1 SZ:20,0,2 t:21,0,0 tY:22,0,0 ty:23,0,0 Ty:23,0,1 TY:23,0,2 u:24,0,0 y:25,0,0 z:26,0,0 zS:27,0,0 zs:28,0,0 Zs:28,0,1 ZS:28,0,2	cukor cz csak dob dzeta gz gyár or őr zab zsák
+fr	0:1,0,0 c:2,0,0 e:3,0,0 é:3,1,0 f:4,0,0 o:5,0,0 ô:5,1,0 r:6,0,0 t:7,0,0 u:8,0,0 v:9,0,0 œ:5,1000,0;3,1000,0 Œ:5,1001,0;3,1001,0	cote coté côte côté oeuvre œuvre Œuvre ouf
+da	0:1,0,0 A:2,0,0 a:2,0,1 aA:3,0,0 b:4,0,0 e:5,0,0 g:6,0,0 h:7,0,0 l:8,0,0 n:9,0,0 o:10,0,0 r:11,0,0 s:12,0,0 u:13,0,0 z:14,0,0 æ:15,0,0 ø:16,0,0 AA:17,0,0 Aa:17,0,1 å:17,0,2 aa:17,0,3	abe al az zoo ærø øl åben Aalborg aar Aarhus
+no	0:1,0,0 a:2,0,0 aA:3,0,0 g:4,0,0 i:5,0,0 l:6,0,0 o:7,0,0 r:8,0,0 s:9,0,0 z:10,0,0 æ:11,0,0 ø:12,0,0 å:13,0,0 aa:13,1,0 Aa:13,1,1 AA:13,1,2	zoo ærlig øl ål aas
+ru	0:1,0,0 а:2,0,0 б:3,0,0 е:4,0,0 ё:4,1,0 ж:5,0,0 и:6,0,0 к:7,0,0 л:8,0,0 м:9,0,0 о:10,0,0 у:11,0,0 я:12,0,0 Я:12,0,1	ежик елка ёлка жук Яблоко яма
+el	0:1,0,0 α:2,0,0 ά:2,1,0 β:3,0,0 γ:4,0,0 ή:5,0,0 λ:6,0,0 μ:7,0,0 τ:8,0,0 φ:9,0,0	αλφα άλφα βήτα γάμα
+ja	0:1,0,0 か:2,0,0 が:2,1,0 な:3,0,0 京:4,0,0 阪:5,0,0 大:6,0,0 東:7,0,0	かな がな 大阪 東京
+en	_:1,0,0 -:2,0,0 ':3,0,0 0:4,0,0 a:5,0,0 A:5,0,1 c:6,0,0 e:7,0,0 i:8,0,0 l:9,0,0 m:10,0,0 N:11,0,0 o:12,0,0 O:12,0,1 p:13,0,0 t:14,0,0 z:15,0,0 Z:15,0,1	a1 A1 a2 a10 co-op coop item_2 item_10 O'Neil ONeil zoo Zoo
+nl	0:1,0,0 i:2,0,0 j:3,0,0 k:4,0,0 s:5,0,0 ĳ:2,0,1000;3,0,1000	ijs ĳs ik iks
+vi	0:1,0,0 a:2,0,0 ă:3,0,0 â:4,0,0 d:5,0,0 đ:6,0,0 i:7,0,0 n:8,0,0	an ăn ân di đi

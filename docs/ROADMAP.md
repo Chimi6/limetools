@@ -65,6 +65,11 @@ matters to a browser tool: speed, size, robustness.
   Candidates for a 0.2 if a tool needs them: xxHash64 and BLAKE3 (BLAKE3
   is the one hash here SIMD would speed up a lot), SHA-512/256, SHA-3.
 
+- **table 0.1.0**: the Data Studio's engine: CSV in and out, column store,
+  type reading, filter, sort, clean, summaries. Next, 0.2 with the studio's
+  third batch: group, join, stack, pivot, formulas, a JSON reader. 0.3:
+  functions over rows, unpivot. Threads only if a budget needs them.
+
 - **matte 0.1.0**: background removal; a from-scratch runtime for IS-Net
   and models made of the same operators (2.4 to 3x faster than
   onnxruntime-web, 174 KB).

@@ -29,7 +29,8 @@ pub fn formula_like(t: &[u8]) -> bool {
 /// How rows become bytes.
 pub trait Format {
     fn head(&mut self, t: &Table, out: &mut Vec<u8>);
-    fn row(&mut self, t: &Table, i: usize, out: &mut Vec<u8>);
+    /// Row `i`, whose cells are `cells`.
+    fn row(&mut self, t: &Table, i: usize, cells: &[Option<&[u8]>], out: &mut Vec<u8>);
     fn tail(&mut self, t: &Table, out: &mut Vec<u8>);
 }
 
@@ -115,9 +116,9 @@ impl Format for CsvOut {
         }
     }
 
-    fn row(&mut self, t: &Table, i: usize, out: &mut Vec<u8>) {
+    fn row(&mut self, t: &Table, i: usize, cells: &[Option<&[u8]>], out: &mut Vec<u8>) {
         let id = t.id(i);
-        for (k, c) in t.cols.iter().enumerate() {
+        for (k, (c, &text)) in t.cols.iter().zip(cells).enumerate() {
             if k > 0 {
                 out.push(self.separator);
             }
@@ -125,10 +126,10 @@ impl Format for CsvOut {
                 && c.values.as_ref().is_some_and(|v| {
                     v.spec.kind != Kind::Text && !v.blank.get(id) && !v.problem.get(id)
                 });
-            self.cell(c.text.get(id), number, out);
+            self.cell(text, number, out);
         }
         // A lone missing cell with no line end would be no row at all.
-        let nothing = t.cols.len() == 1 && t.cols[0].text.get(id).is_none();
+        let nothing = cells == [None];
         if i + 1 < t.rows() || self.end_at_end || nothing {
             self.end(out);
         }
@@ -175,7 +176,7 @@ impl Format for JsonOut {
         }
     }
 
-    fn row(&mut self, t: &Table, i: usize, out: &mut Vec<u8>) {
+    fn row(&mut self, t: &Table, i: usize, cells: &[Option<&[u8]>], out: &mut Vec<u8>) {
         if i > 0 && !self.lines {
             out.push(b',');
         }
@@ -183,13 +184,12 @@ impl Format for JsonOut {
             out.extend_from_slice(b"\n  ");
         }
         out.push(b'{');
-        let id = t.id(i);
-        for (k, c) in t.cols.iter().enumerate() {
+
+        for (k, (c, &text)) in t.cols.iter().zip(cells).enumerate() {
             if k > 0 {
                 out.push(b',');
             }
             out.extend_from_slice(&self.made[k]);
-            let text = c.text.get(id);
             // A word read as blank (`N/A`) is still written.
             let Some(x) = text.filter(|t| !t.is_empty() || c.values.is_none()) else {
                 out.extend_from_slice(b"null");
@@ -259,9 +259,33 @@ impl<F: Format> Writer<F> {
             self.started = true;
             self.format.head(&self.table, out);
         }
-        while self.at < self.table.rows() && out.len() < PIECE {
-            self.format.row(&self.table, self.at, out);
-            self.at += 1;
+        let t = &self.table;
+        let width = t.cols.len();
+        let block = (8192 / width.max(1)).clamp(1, 512);
+        let mut cells = Vec::new();
+        while self.at < t.rows() && out.len() < PIECE {
+            // Rows of a sorted table are all over memory: a column of them at
+            // a time lets the processor fetch many at once.
+            let n = block.min(t.rows() - self.at);
+            cells.clear();
+            cells.resize(n * width, None);
+            let mut warm = 0;
+            for (k, c) in t.cols.iter().enumerate() {
+                for r in 0..n {
+                    let x = c.text.get(t.id(self.at + r));
+                    warm ^= x.and_then(|x| x.first()).copied().unwrap_or(0);
+                    cells[r * width + k] = x;
+                }
+            }
+            std::hint::black_box(warm);
+            for r in 0..n {
+                let row = &cells[r * width..(r + 1) * width];
+                self.format.row(t, self.at, row, out);
+                self.at += 1;
+                if out.len() >= PIECE {
+                    break;
+                }
+            }
         }
         if self.at == self.table.rows() {
             self.format.tail(&self.table, out);

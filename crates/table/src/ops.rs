@@ -331,6 +331,7 @@ pub struct FillDown {
     above: Option<u32>,
     /// The id each filled cell takes its text from.
     from: Vec<u32>,
+    made: TextCol,
     cells: u64,
 }
 
@@ -346,6 +347,7 @@ impl FillDown {
             at: 0,
             above: None,
             from: Vec::new(),
+            made: TextCol::default(),
             cells: 0,
         })
     }
@@ -360,26 +362,26 @@ impl Work for FillDown {
             self.from = crate::filled(self.table.base, u32::MAX)?;
         }
         let c = self.table.cols[col].clone();
-        let to = (self.at + CHUNK).min(self.table.rows());
-        for i in self.at..to {
-            let id = self.table.id(i);
-            if !c.blank(id) {
-                self.above = Some(id as u32);
-            } else if let Some(a) = self.above {
-                self.from[id] = a;
-                self.cells += 1;
-            }
-        }
-        self.at = to;
-        if to == self.table.rows() {
-            let from = std::mem::take(&mut self.from);
-            let mut made = TextCol::default();
-            for (k, old) in c.text.chunks.iter().enumerate() {
-                let f = &from[k * CHUNK..k * CHUNK + old.rows()];
-                if f.iter().all(|&x| x == u32::MAX) {
-                    made.chunks.push(old.clone());
-                    continue;
+        if self.at < self.table.rows() {
+            let to = (self.at + CHUNK).min(self.table.rows());
+            for i in self.at..to {
+                let id = self.table.id(i);
+                if !c.blank(id) {
+                    self.above = Some(id as u32);
+                } else if let Some(a) = self.above {
+                    self.from[id] = a;
+                    self.cells += 1;
                 }
+            }
+            self.at = to;
+            return Ok(false);
+        }
+        let k = self.made.chunks.len();
+        if let Some(old) = c.text.chunks.get(k) {
+            let f = &self.from[k * CHUNK..k * CHUNK + old.rows()];
+            let new = if f.iter().all(|&x| x == u32::MAX) {
+                old.clone()
+            } else {
                 let mut b = ChunkBuilder::default();
                 for (i, &x) in f.iter().enumerate() {
                     let t = if x == u32::MAX {
@@ -391,13 +393,17 @@ impl Work for FillDown {
                         b.push(i, t)?;
                     }
                 }
-                made.chunks.push(Rc::new(b.seal(old.rows())));
-            }
-            self.table = self.table.with_col(col, Column::new(made));
-            self.above = None;
-            self.at = 0;
-            self.c += 1;
+                Rc::new(b.seal(old.rows()))
+            };
+            self.made.chunks.push(new);
+            return Ok(false);
         }
+        let made = std::mem::take(&mut self.made);
+        self.table = self.table.with_col(col, Column::new(made));
+        self.from = Vec::new();
+        self.above = None;
+        self.at = 0;
+        self.c += 1;
         Ok(self.c == self.cols.len())
     }
 
@@ -770,11 +776,6 @@ impl Work for Dedupe {
         let (t, cols, loose) = (&self.table, &self.cols, self.loose);
         for i in self.at..to {
             let id = t.id(if self.last { n - 1 - i } else { i });
-            if self.set.full() {
-                let first = &self.first;
-                self.set
-                    .grow(|k| row_hash(t, cols, first[k] as usize, loose))?;
-            }
             let first = &self.first;
             let (_, new) = self.set.add(row_hash(t, cols, id, loose), |k| {
                 rows_same(t, cols, first[k] as usize, id, loose)

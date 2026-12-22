@@ -1,0 +1,49 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>limetools table</title>
+<style>
+  body { font: 15px/1.5 system-ui, sans-serif; max-width: 70rem; margin: 2rem auto; padding: 0 1rem; color: #1a2a1a; }
+  div.t { overflow: auto; } table { border-collapse: collapse; } td, th { border: 1px solid #ccd; padding: .2rem .5rem; text-align: left; white-space: pre; max-width: 20rem; overflow: hidden; text-overflow: ellipsis; }
+</style>
+<h1>limetools table</h1>
+<p>Pick a CSV file: it is read in this page with <code>table.wasm</code>, and its first 50 rows are shown. Click a heading to sort. Nothing is uploaded.</p>
+<p><input type="file" id="file" aria-label="CSV file"> <span id="status" role="status"></span></p>
+<div class="t" id="out"></div>
+<script type="module">
+  import { load, CELL, PIECE } from "./table.js";
+  const m = await load(new URL("./table.wasm", import.meta.url));
+  const $ = (id) => document.getElementById(id);
+  const text = new TextDecoder();
+  let table, names;
+  function show(t) {
+    const cols = names.map((_, c) => c);
+    const b = m.window(t, cols, 0, 50), v = new DataView(b.buffer, b.byteOffset, b.length);
+    const el = document.createElement("table"), head = el.insertRow();
+    names.forEach((n, c) => {
+      const th = document.createElement("th"), button = document.createElement("button");
+      button.textContent = n ?? `Column ${c + 1}`;
+      button.onclick = () => { const t0 = performance.now(); show(m.run(m.sort(table, [{ col: c }]))); $("status").textContent = `Sorted in ${Math.round(performance.now() - t0)} ms`; };
+      th.append(button);
+      head.append(th);
+    });
+    for (let r = 0, at = 0; r < Math.min(50, t.rows); r++) {
+      const row = el.insertRow();
+      for (const _ of cols) { const n = v.getUint32(at, true) & CELL.length; row.insertCell().textContent = text.decode(b.subarray(at + 4, at + 4 + n)); at += 4 + n; }
+    }
+    $("out").replaceChildren(el);
+  }
+  $("file").onchange = async () => {
+    const file = $("file").files[0], t0 = performance.now();
+    const how = m.sniff(new Uint8Array(await file.slice(0, 65536).arrayBuffer()), file.size <= 65536);
+    const reader = m.readCsv(how);
+    for (let at = 0; at === 0 || at < file.size; at += PIECE) reader.feed(new Uint8Array(await file.slice(at, at + PIECE).arrayBuffer()), at + PIECE >= file.size);
+    names = reader.names;
+    table = reader.finish();
+    while (names.length < table.cols) names.push(null);
+    for (const c of names.keys()) { const g = m.run(m.guess(table, c)); if (g.kind !== "text") table = m.run(m.readAs(table, c, g)); }
+    show(table);
+    $("status").textContent = `${table.rows.toLocaleString()} rows in ${Math.round(performance.now() - t0)} ms`;
+  };
+</script>

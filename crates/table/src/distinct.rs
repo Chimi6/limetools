@@ -1,6 +1,6 @@
 //! The different values of a column.
 
-use crate::column::{CHUNK, Column, Table, TextCol};
+use crate::column::{CHUNK, Column, Table};
 use crate::hash;
 use crate::job::{Output, Work, part};
 use crate::{Error, Result, filled};
@@ -11,7 +11,7 @@ use std::rc::Rc;
 pub struct Interner {
     slots: Vec<u32>,
     /// The hash of each different thing.
-    hashes: Vec<u32>,
+    hashes: Vec<u64>,
     mask: usize,
 }
 
@@ -36,55 +36,43 @@ impl Interner {
 
     /// The number of the thing with this hash that `same` accepts, or a new
     /// number (`true`).
-    pub fn add(&mut self, h: u64, mut same: impl FnMut(usize) -> bool) -> Result<(usize, bool)> {
-        let h = hash::finish(h);
-        let short = (h >> 32) as u32;
-        let mut i = h as usize & self.mask;
-        loop {
-            let s = self.slots[i];
-            if s == FREE {
-                break;
-            }
-            if self.hashes[s as usize] == short && same(s as usize) {
-                return Ok((s as usize, false));
-            }
-            i = (i + 1) & self.mask;
+    pub fn add(&mut self, h: u64, same: impl FnMut(usize) -> bool) -> Result<(usize, bool)> {
+        if let Some(k) = self.get(h, same) {
+            return Ok((k, false));
         }
         let n = self.hashes.len();
         self.hashes.try_reserve(1).map_err(|_| Error::NoMemory)?;
-        self.hashes.push(short);
-        self.slots[i] = n as u32;
+        self.hashes.push(hash::finish(h));
+        if self.hashes.len() * 2 > self.slots.len() {
+            let n = self.slots.len() * 2;
+            self.slots.clear();
+            self.slots.try_reserve(n).map_err(|_| Error::NoMemory)?;
+            self.slots.resize(n, FREE);
+            self.mask = n - 1;
+            for k in 0..self.hashes.len() {
+                self.place(k);
+            }
+        } else {
+            self.place(n);
+        }
         Ok((n, true))
     }
 
-    /// Whether [`Interner::grow`] is due: call it before adding more.
-    pub fn full(&self) -> bool {
-        self.hashes.len() * 2 > self.slots.len()
-    }
-
-    /// Doubles the room; `of` gives each thing's hash again.
-    pub fn grow(&mut self, mut of: impl FnMut(usize) -> u64) -> Result<()> {
-        let n = self.slots.len() * 2;
-        self.slots = filled(n, FREE)?;
-        self.mask = n - 1;
-        for k in 0..self.hashes.len() {
-            let mut i = hash::finish(of(k)) as usize & self.mask;
-            while self.slots[i] != FREE {
-                i = (i + 1) & self.mask;
-            }
-            self.slots[i] = k as u32;
+    fn place(&mut self, k: usize) {
+        let mut i = self.hashes[k] as usize & self.mask;
+        while self.slots[i] != FREE {
+            i = (i + 1) & self.mask;
         }
-        Ok(())
+        self.slots[i] = k as u32;
     }
 
     /// Looks without adding.
     pub fn get(&self, h: u64, mut same: impl FnMut(usize) -> bool) -> Option<usize> {
         let h = hash::finish(h);
-        let short = (h >> 32) as u32;
         let mut i = h as usize & self.mask;
         while self.slots[i] != FREE {
             let s = self.slots[i] as usize;
-            if self.hashes[s] == short && same(s) {
+            if self.hashes[s] == h && same(s) {
                 return Some(s);
             }
             i = (i + 1) & self.mask;
@@ -105,6 +93,8 @@ pub struct Distinct {
     pub listed: Option<Vec<u32>>,
     /// Rows whose cell is blank.
     pub blanks: u64,
+    /// Each row's value (all ones: blank), when asked for.
+    pub codes: Option<Vec<u32>>,
 }
 
 impl Distinct {
@@ -162,6 +152,7 @@ impl DistinctWork {
                 counts: Vec::new(),
                 listed: None,
                 blanks: 0,
+                codes: None,
             }),
             table: table.clone(),
             limit,
@@ -170,8 +161,14 @@ impl DistinctWork {
     }
 }
 
-fn hash_of(text: &TextCol, id: u32) -> u64 {
-    hash::bytes(0, text.get(id as usize).unwrap_or_default())
+impl DistinctWork {
+    /// Keeps each row's value too.
+    pub fn with_codes(mut self) -> Result<DistinctWork> {
+        if let Some(d) = &mut self.d {
+            d.codes = Some(crate::room(self.table.rows())?);
+        }
+        Ok(self)
+    }
 }
 
 impl Work for DistinctWork {
@@ -184,11 +181,10 @@ impl Work for DistinctWork {
             let t = text.get(id).unwrap_or_default();
             if t.is_empty() {
                 d.blanks += 1;
+                if let Some(c) = &mut d.codes {
+                    c.push(u32::MAX);
+                }
                 continue;
-            }
-            if d.set.full() {
-                let first = &d.first;
-                d.set.grow(|k| hash_of(&text, first[k]))?;
             }
             let first = &d.first;
             let (k, new) = d.set.add(hash::bytes(0, t), |k| {
@@ -199,6 +195,9 @@ impl Work for DistinctWork {
                 d.counts.push(0);
             }
             d.counts[k] += 1;
+            if let Some(c) = &mut d.codes {
+                c.push(k as u32);
+            }
         }
         self.at = to;
         Ok(to == self.table.rows())

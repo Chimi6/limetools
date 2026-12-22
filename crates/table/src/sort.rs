@@ -187,11 +187,14 @@ pub struct Key {
     pub weights: Option<Rc<Weights>>,
 }
 
-/// A text in the order: its first 8 key bytes, and where the rest is.
+/// Key bytes kept beside each text while sorting.
+const HEAD: usize = 16;
+
+/// A text in the order: the first bytes of its key, and where the rest is.
 #[derive(Clone, Copy)]
 struct Entry {
-    head: u64,
-    /// Which text (a value's number, or a place in the order).
+    head: [u64; 2],
+    /// Which text (a value's number).
     n: u32,
 }
 
@@ -248,8 +251,8 @@ impl TextSort {
                 Some(w) => w.letters(&String::from_utf8_lossy(t), &mut key),
                 None => key.extend_from_slice(t),
             }
-            let mut head = [0u8; 8];
-            let k = key.len().min(8);
+            let mut head = [0u8; HEAD];
+            let k = key.len().min(HEAD);
             head[..k].copy_from_slice(&key[..k]);
             // Letters are never 0, so padding sorts first. Bytes may be: the
             // length settles those.
@@ -257,13 +260,17 @@ impl TextSort {
                 .try_reserve(key.len() - k + 1)
                 .map_err(|_| Error::NoMemory)?;
             self.tails.extend_from_slice(&key[k..]);
-            if self.weights.is_none() && k < 8 {
+            if self.weights.is_none() && k < HEAD {
                 self.tails.push(k as u8);
             }
             self.ends
                 .push(u32::try_from(self.tails.len()).map_err(|_| Error::TooLarge)?);
             self.entries.push(Entry {
-                head: u64::from_be_bytes(head),
+                head: std::array::from_fn(|w| {
+                    head[w * 8..w * 8 + 8]
+                        .iter()
+                        .fold(0, |x, &b| x << 8 | u64::from(b))
+                }),
                 n: n as u32,
             });
         }
@@ -316,9 +323,16 @@ enum Stage {
     /// Starts the next key, last first.
     Next,
     Values(DistinctWork),
-    Text(Box<TextSort>, Rc<Distinct>, bool),
-    /// Rank of each place in the order.
-    Ranks(Vec<u32>, Rc<Distinct>, Vec<u64>),
+    Text(Box<TextSort>, Distinct, bool),
+    /// Works out the rank of each text, neighbours that compare equal
+    /// sharing one.
+    Rank {
+        sort: Box<TextSort>,
+        found: Distinct,
+        ranks: Vec<u32>,
+        at: usize,
+        last: u32,
+    },
     Numbers(Vec<u64>),
     Radix {
         keys: Vec<(u64, u32)>,
@@ -428,7 +442,7 @@ impl Work for Sort {
                     Stage::Numbers(room(self.split[0].len())?)
                 } else {
                     let rows = self.table.with_view(self.split[0].clone());
-                    Stage::Values(DistinctWork::new(&rows, key.col, None)?)
+                    Stage::Values(DistinctWork::new(&rows, key.col, None)?.with_codes()?)
                 };
             }
             Stage::Numbers(mut made) => {
@@ -474,7 +488,6 @@ impl Work for Sort {
                 };
                 let key = &self.keys[self.left];
                 let n = d.len();
-                let d = Rc::new(d);
                 let mut spare = Vec::new();
                 spare.try_reserve(n).map_err(|_| Error::NoMemory)?;
                 self.stage = Stage::Text(
@@ -505,35 +518,54 @@ impl Work for Sort {
                     self.stage = Stage::Text(t, d, true);
                     return Ok(false);
                 }
-                // Texts that compare equal share a rank.
-                let mut ranks = crate::filled(d.len(), 0u32)?;
-                let mut r = 0;
-                for (i, e) in t.entries.iter().enumerate() {
-                    if i > 0 && t.cmp(t.entries[i - 1], *e) != Ordering::Equal {
-                        r += 1;
-                    }
-                    ranks[e.n as usize] = r;
-                }
-                self.stage = Stage::Ranks(ranks, d, room(self.split[0].len())?);
+                self.stage = Stage::Rank {
+                    ranks: crate::filled(d.len(), 0u32)?,
+                    sort: t,
+                    found: d,
+                    at: 0,
+                    last: 0,
+                };
             }
-            Stage::Ranks(ranks, d, mut made) => {
-                let key = &self.keys[self.left];
-                let rows = &self.split[0];
-                let to = (made.len() + CHUNK).min(rows.len());
-                let text = &self.table.cols[key.col].text;
-                let flip = if key.desc { u64::MAX } else { 0 };
-                for &id in &rows[made.len()..to] {
-                    let t = text.get(id as usize).unwrap_or_default();
-                    let k = d.find(t).ok_or(Error::BadOptions)?;
-                    made.push(u64::from(ranks[k]) ^ flip);
+            Stage::Rank {
+                sort,
+                found,
+                mut ranks,
+                at,
+                mut last,
+            } => {
+                let e = &sort.entries;
+                let to = (at + CHUNK).min(e.len());
+                for i in at..to {
+                    if i > 0 && sort.cmp(e[i - 1], e[i]) != Ordering::Equal {
+                        last += 1;
+                    }
+                    ranks[e[i].n as usize] = last;
                 }
-                if made.len() < rows.len() {
-                    self.stage = Stage::Ranks(ranks, d, made);
+                if to < e.len() {
+                    self.stage = Stage::Rank {
+                        sort,
+                        found,
+                        ranks,
+                        at: to,
+                        last,
+                    };
+                    return Ok(false);
+                }
+                let flip = if self.keys[self.left].desc {
+                    u64::MAX
                 } else {
-                    let mut keys = room(made.len())?;
-                    keys.extend(made.into_iter().zip(rows.iter().copied()));
-                    self.stage = self.radix(keys)?;
-                }
+                    0
+                };
+                let codes = found.codes.ok_or(Error::BadOptions)?;
+                let rows = &self.split[0];
+                let mut keys = room(rows.len())?;
+                keys.extend(
+                    codes
+                        .iter()
+                        .zip(rows)
+                        .map(|(&k, &id)| (u64::from(ranks[k as usize]) ^ flip, id)),
+                );
+                self.stage = self.radix(keys)?;
             }
             Stage::Radix {
                 mut keys,

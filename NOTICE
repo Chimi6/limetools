@@ -40,6 +40,10 @@ written out here. OpenSSL, the Linux kernel, RustCrypto and Intel's papers
 on SHA-1 and SHA-256 were studied for their approaches (crates/hash
 README, "Credits"); no code was taken from them.
 
+crates/table: the day-number method is Howard Hinnant's published one
+(chrono-compatible low-level date algorithms), written out here; the sum is
+Neumaier's, the cell hash FNV-1a.
+
 crates/audio: the K-weighting filter coefficients are the ones ITU-R
 BS.1770-4 gives for 48 kHz, used as published; the gating constants,
 channel weights and test-signal descriptions are those of BS.1770-4,
