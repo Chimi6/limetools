@@ -448,7 +448,7 @@ impl Group {
                         Figure::Sum | Figure::Average => match v.map(|v| &v.data) {
                             Some(Data::Exact(_, scale)) => {
                                 let s = if f == Figure::Sum {
-                                    fixed(r.exact[k], *scale)
+                                    fixed(r.exact[k], *scale, v.map_or(0, |v| v.decimals))
                                 } else {
                                     mean(r.exact[k], *scale, u64::from(n)).unwrap_or_default()
                                 };
@@ -479,15 +479,19 @@ impl Group {
     }
 }
 
-/// `m × 10^−scale` with every decimal its column has: `1204.50`.
-fn fixed(m: i128, scale: u32) -> String {
+/// `m × 10^−scale` with at least as many decimals as its column was written
+/// with: `1204.50`.
+fn fixed(m: i128, scale: u32, decimals: u32) -> String {
     let mut s = decimal(m, scale);
-    if scale > 0 {
+    if decimals > 0 {
         let have = s.find('.').map_or(0, |i| s.len() - i - 1);
         if have == 0 {
             s.push('.');
         }
-        s.extend(std::iter::repeat_n('0', scale as usize - have));
+        s.extend(std::iter::repeat_n(
+            '0',
+            (decimals as usize).saturating_sub(have),
+        ));
     }
     s
 }
@@ -610,9 +614,10 @@ mod tests {
 
     #[test]
     fn sums_keep_their_decimals() {
-        assert_eq!(fixed(120450, 2), "1204.50");
-        assert_eq!(fixed(-100, 2), "-1.00");
-        assert_eq!(fixed(5, 0), "5");
-        assert_eq!(fixed(0, 3), "0.000");
+        assert_eq!(fixed(12045, 1, 2), "1204.50");
+        assert_eq!(fixed(-1, 0, 2), "-1.00");
+        assert_eq!(fixed(5, 0, 0), "5");
+        assert_eq!(fixed(0, 0, 3), "0.000");
+        assert_eq!(fixed(12345, 3, 2), "12.345");
     }
 }

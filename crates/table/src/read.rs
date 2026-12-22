@@ -207,6 +207,9 @@ pub enum Data {
 #[derive(Clone, Debug)]
 pub struct Values {
     pub spec: ReadSpec,
+    /// The most decimals a cell was written with, up to [`MAX_SCALE`]: what
+    /// a sum is shown with (`349.00` and `1.10` make `350.10`).
+    pub decimals: u32,
     pub data: Data,
     pub blank: Bits,
     pub problem: Bits,
@@ -250,6 +253,7 @@ impl ReadAs {
         Ok(ReadAs {
             values: Values {
                 spec: spec.clone(),
+                decimals: 0,
                 data,
                 blank: Bits::new(n)?,
                 problem: Bits::new(n)?,
@@ -289,6 +293,8 @@ impl Work for ReadAs {
                     && !spec.is_blank(Some(t))
                     && spec.digits(t, &mut d)
                 {
+                    let written = (d.frac as i64 - i64::from(d.exp)).clamp(0, i64::from(MAX_SCALE));
+                    self.values.decimals = self.values.decimals.max(written as u32);
                     match d.exact() {
                         Some((m, s)) => {
                             self.widest = self.widest.max(s);

@@ -491,6 +491,7 @@ impl Gather {
             None => None,
             Some(v) => Some(Values {
                 spec: v.spec.clone(),
+                decimals: v.decimals,
                 data: match &v.data {
                     Data::Text => Data::Text,
                     Data::Exact(_, s) => Data::Exact(room(rows)?, *s),
