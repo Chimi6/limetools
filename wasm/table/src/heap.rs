@@ -15,6 +15,16 @@ pub fn used() -> usize {
     USED.load(Relaxed)
 }
 
+/// Room past the limit. A piece of work that goes over it is refused when it
+/// ends ([`over`]), in good order; only one that would go this much further
+/// is stopped where it stands.
+const SLACK: usize = 64 << 20;
+
+/// Whether more than the limit is in use.
+pub fn over() -> bool {
+    used() > LIMIT.load(Relaxed)
+}
+
 pub fn set_limit(bytes: usize) {
     LIMIT.store(bytes, Relaxed);
 }
@@ -28,7 +38,7 @@ fn allowed(more: usize) -> bool {
     let ok = USED
         .load(Relaxed)
         .checked_add(more)
-        .is_some_and(|n| n <= LIMIT.load(Relaxed));
+        .is_some_and(|n| n <= LIMIT.load(Relaxed).saturating_add(SLACK));
     if !ok {
         REFUSED.store(true, Relaxed);
     }

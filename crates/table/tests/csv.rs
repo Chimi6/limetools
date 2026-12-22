@@ -329,6 +329,12 @@ fn random_bytes_never_panic() {
                 c.text.get(i);
             }
         }
+        // And whatever it was, a worksheet of it is well-formed text.
+        let n = t.cols.len();
+        let sheet = table::csv::SheetOut::new(&t, vec![b"x".to_vec(); n], vec![0; n], 2).unwrap();
+        let xml = String::from_utf8(Writer::new(t, sheet).all()).unwrap();
+        assert_eq!(xml.matches('<').count(), xml.matches('>').count());
+        assert!(!xml.contains('\0'));
     }
 }
 

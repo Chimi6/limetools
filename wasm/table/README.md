@@ -2,8 +2,8 @@
 
 `table.wasm` opens CSV files of millions of rows inside the visitor's
 browser, finds out what its columns are, and filters, sorts, cleans, sums
-and writes them, without the file leaving the machine. It is 315 KB (107 KB
-brotli, 126 KB gzipped), has no dependencies and no JavaScript beyond
+and writes them, without the file leaving the machine. It is 329 KB (112 KB
+brotli, 132 KB gzipped), has no dependencies and no JavaScript beyond
 `table.js`. What it promises about your data, how it works and how fast it
 is are in `crates/table/README.md`.
 
@@ -60,13 +60,17 @@ between. `index.html` is a small complete page.
   maxBytes)`, `typed(t, cols, from, n)`; a `Table` has `rows`, `cols` and
   `ids(from, n)`.
 - **`writeCsv(t, { separator, quoteAll, bom, crlf, endAtEnd, header,
-  guard })`**, **`writeJson(t, { lines, keys })`** → a `Writer`: `next()`
+  guard })`**, **`writeJson(t, { lines, keys })`**,
+  **`writeSheet(t, { names, dates, firstStyle })`** (the rows of an Excel
+  worksheet; `sheet` then lists its number formats and what went in as
+  text) → a `Writer`: `next()`
   gives about a megabyte, or null; `progress()`, `guarded`.
 - **`Program`**: conditions as a stack: `text`, `oneOf`, `between`,
   `blank`, `problem`, then `not()`, `all(n)`, `any(n)`.
 - **Errors** are `TableError` with a `code`: `bad-handle`, `bad-options`,
-  `bad-program`, `too-large`, `no-memory`. After a `no-memory` that left
-  `dead` true, load the module again.
+  `bad-program`, `too-large`, `no-memory`. Work that goes past `limit` is
+  refused when its piece ends, and the module goes on; where memory really
+  runs out it stops, `dead` is true, and it must be loaded again.
 
 Everything returned has a `free()`; tables share their columns, so an old
 one costs little, but it is never freed by itself. Views (`window`,

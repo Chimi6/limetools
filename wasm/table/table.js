@@ -354,6 +354,16 @@ export class TableModule {
     return new Writer(this, this.call("writer_new", 0, table.handle(), this.put(w.done())));
   }
 
+  /**
+   * The rows of an Excel worksheet as XML, the header first. `dates`: a cell
+   * style for each column's dates; number formats take the styles from
+   * `firstStyle` on, and are listed by the writer's `sheet` at the end.
+   */
+  writeSheet(table, o) {
+    const w = new Wire().list(o.names).u32s(o.dates).u32(o.firstStyle);
+    return new Writer(this, this.call("writer_new", 2, table.handle(), this.put(w.done())));
+  }
+
   writeJson(table, o) {
     return new Writer(this, this.call("writer_new", 1, table.handle(), this.put(new Wire().u8(!!o.lines).list(o.keys).done())));
   }
@@ -461,6 +471,8 @@ export class Writer extends Handle {
   /** The next megabyte or so, a view; null after the last. */
   next() { return this.m.call("writer_next", this.handle()) ? this.m.output() : null; }
   progress() { return this.m.e.writer_state(this.handle(), 0); }
+  /** For `writeSheet`: `{ formats, longNumbers, earlyDates, offsets, longRow, longCol }`. */
+  get sheet() { this.m.call("writer_sheet", this.handle()); return this.m.json(); }
   /** Cells given an apostrophe so far. */
   get guarded() { return this.m.e.writer_state(this.handle(), 1); }
 }

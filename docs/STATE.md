@@ -16,7 +16,7 @@ Update this file in the same commit as the change it describes.
     `crates/table/README.md`.
   - The text weights are made by LimeKit (`src/lib/data/collate.ts`);
     `tests/fixtures/*.tsv` are shared with it: change both copies.
-  - Module 314,544 bytes, 126,387 gzipped, 107 KB brotli, budget 320,000.
+  - Module 328,935 bytes, 131,782 gzipped, 112 KB brotli, budget 335,000.
 
 - 2026-12-22: **pdf 0.3.0** (branch `pdf-forms`, not yet released): forms
   and bookmarks.

@@ -35,7 +35,9 @@ and is left out of sums.
   stable, blanks last both ways; text sorts by weights the host makes from
   the browser's own collator (letters, accents, case; digits as numbers).
 - **`csv::Writer`** writes CSV (byte for byte what was read, when the file
-  quoted only where needed or everywhere) and JSON with exact numbers.
+  quoted only where needed or everywhere), JSON with exact numbers, and the
+  rows of an Excel worksheet, with number formats that show each number as
+  the file did.
 
 ## How it is built
 
@@ -71,26 +73,26 @@ files LimeKit tests its side with.
 
 | on a million rows (118 MB, 12 columns) | best, ms | worst, ms | longest step, ms |
 |---|--:|--:|--:|
-| read 118 MB | 634 | 1340 | 27 |
-| guess every column | 189 | 366 | 21 |
-| read every typed column | 263 | 484 | 5 |
-| sort by number | 61 | 159 | 18 |
-| sort by date | 26 | 60 | 5 |
-| sort by text, few values | 85 | 243 | 6 |
-| sort by text, all different | 1550 | 2087 | 27 |
-| filter: contains | 248 | 452 | 20 |
-| filter: between | 13 | 88 | 1 |
-| different cities, counted | 38 | 94 | 3 |
-| different emails, counted | 166 | 341 | 23 |
-| replace in a column | 46 | 100 | 4 |
-| trim a column | 58 | 136 | 5 |
-| remove copies by email | 186 | 279 | 22 |
-| split emails | 97 | 128 | 8 |
-| join two columns | 67 | 114 | 7 |
-| fill blanks from above | 56 | 83 | 4 |
-| sum | 8 | 18 | 1 |
-| 2,000 windows of 60 rows, sorted | 172 | 422 | – |
-| write CSV, sorted | 1318 | 3531 | – |
+| read 118 MB | 555 | 828 | 26 |
+| guess every column | 134 | 202 | 16 |
+| read every typed column | 195 | 222 | 3 |
+| sort by number | 38 | 52 | 10 |
+| sort by date | 21 | 24 | 4 |
+| sort by text, few values | 65 | 158 | 5 |
+| sort by text, all different | 960 | 1268 | 14 |
+| filter: contains | 190 | 264 | 13 |
+| filter: between | 11 | 13 | 1 |
+| different cities, counted | 29 | 118 | 2 |
+| different emails, counted | 113 | 283 | 12 |
+| replace in a column | 41 | 42 | 3 |
+| trim a column | 49 | 53 | 4 |
+| remove copies by email | 124 | 226 | 13 |
+| split emails | 67 | 71 | 5 |
+| join two columns | 57 | 132 | 4 |
+| fill blanks from above | 51 | 77 | 3 |
+| sum | 8 | 10 | 1 |
+| 2,000 windows of 60 rows, sorted | 143 | 318 | – |
+| write CSV, sorted | 1011 | 1495 | – |
 
 100 MB in use after reading, 143 MB with every type read and a sort kept.
 `opt-level` 3 was 22% faster at reading, 13% at writing and slower at

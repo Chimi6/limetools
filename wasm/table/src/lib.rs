@@ -19,7 +19,7 @@ mod heap;
 
 use std::cell::RefCell;
 use std::rc::Rc;
-use table::csv::{CsvOptions, CsvOut, JsonOut, Reader, Writer, sniff as sniff_csv};
+use table::csv::{CsvOptions, CsvOut, JsonOut, Reader, SheetOut, Writer, sniff as sniff_csv};
 use table::distinct::{Characters, Distinct, DistinctWork};
 use table::filter::Filter;
 use table::guess::{GuessWork, Hints};
@@ -38,6 +38,7 @@ const VERSION: &str = env!("CARGO_PKG_VERSION");
 enum Out {
     Csv(Writer<CsvOut>),
     Json(Writer<JsonOut>),
+    Sheet(Writer<SheetOut>),
 }
 
 enum Slot {
@@ -115,6 +116,15 @@ fn call(f: impl FnOnce(&mut State) -> Result<i32>) -> i32 {
     STATE.with_borrow_mut(|s| f(s).unwrap_or_else(code))
 }
 
+/// Refuses what went past the memory limit, now that a piece is done.
+fn within<T>(x: T) -> Result<T> {
+    if heap::over() {
+        Err(Error::NoMemory)
+    } else {
+        Ok(x)
+    }
+}
+
 /// The input buffer, at least `len` bytes; null when there is no memory.
 #[unsafe(no_mangle)]
 pub extern "C" fn input(len: usize) -> *mut u8 {
@@ -156,7 +166,7 @@ pub extern "C" fn used() -> usize {
     heap::used()
 }
 
-/// Refuses to use more than this many bytes.
+/// Work that uses more than this many bytes is refused with -5.
 #[unsafe(no_mangle)]
 pub extern "C" fn set_limit(bytes: usize) {
     heap::set_limit(bytes);
@@ -226,7 +236,7 @@ pub extern "C" fn reader_feed(h: u32, len: usize, last: u32) -> i32 {
             _ => Err(Error::BadHandle),
         };
         s.input = input;
-        r.map(|()| 0)
+        r.map(|()| 0).and_then(within)
     })
 }
 
@@ -427,7 +437,7 @@ pub extern "C" fn job_new(kind: u32, table: u32, len: usize) -> i32 {
 #[unsafe(no_mangle)]
 pub extern "C" fn job_step(h: u32) -> i32 {
     call(|s| match s.slot(h)? {
-        Slot::Job(j) => j.step().map(i32::from),
+        Slot::Job(j) => j.step().map(i32::from).and_then(within),
         _ => Err(Error::BadHandle),
     })
 }
@@ -632,7 +642,9 @@ pub extern "C" fn distinct_read(h: u32, from: usize, n: usize) -> i32 {
 /// A writer. `kind` 0, CSV: `u8` separator, `u8` flags (1 quote all, 2 BOM,
 /// 4 CRLF, 8 line end after the last row, 16 guard formulas, 32 a header
 /// follows), then the header as a count and, for each name, `u8` whether
-/// there is one and the text. `kind` 1, JSON: `u8` lines, the keys.
+/// there is one and the text. `kind` 1, JSON: `u8` lines, the keys. `kind`
+/// 2, a worksheet's rows: the header, a style for each column's dates, and
+/// the first style for number formats.
 #[unsafe(no_mangle)]
 pub extern "C" fn writer_new(kind: u32, h: u32, len: usize) -> i32 {
     call(|s| {
@@ -665,6 +677,14 @@ pub extern "C" fn writer_new(kind: u32, h: u32, len: usize) -> i32 {
             };
             c.check(&t)?;
             Out::Csv(Writer::new(t, c))
+        } else if kind == 2 {
+            let names = w.list()?;
+            let dates = w.u32s()?;
+            let first = w.u32()?;
+            Out::Sheet(Writer::new(
+                t.clone(),
+                SheetOut::new(&t, names, dates, first)?,
+            ))
         } else {
             let lines = w.u8()? != 0;
             let j = JsonOut::new(&t, &w.list()?, lines)?;
@@ -683,6 +703,7 @@ pub extern "C" fn writer_next(h: u32) -> i32 {
             Ok(Slot::Writer(w)) => Ok(match &mut **w {
                 Out::Csv(w) => w.next(&mut out),
                 Out::Json(w) => w.next(&mut out),
+                Out::Sheet(w) => w.next(&mut out),
             }),
             _ => Err(Error::BadHandle),
         };
@@ -698,9 +719,45 @@ pub extern "C" fn writer_state(h: u32, what: u32) -> f64 {
         Ok(Slot::Writer(w)) => match (&**w, what) {
             (Out::Csv(w), 0) => f64::from(w.progress()),
             (Out::Json(w), 0) => f64::from(w.progress()),
+            (Out::Sheet(w), 0) => f64::from(w.progress()),
             (Out::Csv(w), _) => w.format().guarded as f64,
             _ => 0.0,
         },
         _ => 0.0,
+    })
+}
+
+/// What a worksheet writer met, as JSON: number formats in the order of
+/// their styles, and what went in as text.
+#[unsafe(no_mangle)]
+pub extern "C" fn writer_sheet(h: u32) -> i32 {
+    call(|s| {
+        let mut o = Vec::new();
+        match s.slot(h)? {
+            Slot::Writer(w) => match &**w {
+                Out::Sheet(w) => {
+                    let f = w.format();
+                    let (row, col) = f.too_long.map_or((-1, -1), |x| (x.0 as i64, x.1 as i64));
+                    o.extend_from_slice(
+                        format!(
+                            "{{\"longNumbers\":{},\"earlyDates\":{},\"offsets\":{},\"longRow\":{row},\"longCol\":{col},\"formats\":[",
+                            f.long_numbers, f.early_dates, f.offsets
+                        )
+                        .as_bytes(),
+                    );
+                    for (i, x) in f.formats.iter().enumerate() {
+                        if i > 0 {
+                            o.push(b',');
+                        }
+                        table::text::json(x.as_bytes(), &mut o);
+                    }
+                    o.extend_from_slice(b"]}");
+                }
+                _ => return Err(Error::BadHandle),
+            },
+            _ => return Err(Error::BadHandle),
+        }
+        s.output = o;
+        Ok(0)
     })
 }

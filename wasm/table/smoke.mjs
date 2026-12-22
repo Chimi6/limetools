@@ -87,6 +87,15 @@ check(written(m.writeJson(m.pick(typed, [0, 2, 3]), { lines: true, keys: ["i", "
   const head = new DataView(b.buffer, b.byteOffset).getUint32(0, true);
   check([TYPED[head >>> 24], dec.decode(b.subarray(4))], ["number", "-5.00"], "typed");
 }
+// A worksheet's rows: codes stay text, numbers and dates are values.
+{
+  const w = m.writeSheet(typed, { names: ["id", "name", "date", "amount", "a<b"], dates: [0, 0, 2, 0, 0], firstStyle: 3 });
+  let s = "";
+  for (let p; (p = w.next());) s += dec.decode(p);
+  check(s.split("</row>")[1], '<row r="2"><c r="A2" t="inlineStr"><is><t>007</t></is></c><c r="B2" t="inlineStr"><is><t>Åsa</t></is></c><c r="C2" s="2"><v>46115</v></c><c r="D2" s="3"><v>1234.50</v></c>', "sheet row");
+  check(w.sheet, { longNumbers: 0, earlyDates: 0, offsets: 0, longRow: -1, longCol: -1, formats: ["#,##0.00", "0.00"] }, "sheet notes");
+  w.free();
+}
 // Text by language: the weights say ö is after z.
 {
   const r = m.readCsv();
@@ -138,8 +147,10 @@ threw(() => m.readCsv({ separator: "\n" }), "bad-options");
   if (read > 5000 || sort > 5000) failures.push("too slow");
   const small = await load(bytes);
   small.limit(3 << 20);
-  threw(() => { const r = small.readCsv(); r.feed(b, true); }, "no-memory");
-  threw(() => { small.limit(0); small.readCsv().feed(b, true); }, small.dead ? "bad-handle" : "no-memory");
+  { const r = small.readCsv(); threw(() => r.feed(b, true), "no-memory"); r.free(); }
+if (small.dead) failures.push("running out of memory stopped the module");
+  small.limit(0xffffffff);
+  { const r = small.readCsv(); r.feed(enc.encode("a\n1\n"), true); check(r.finish().rows, 1, "after no-memory"); }
 }
 
 if (failures.length) {

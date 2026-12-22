@@ -9,14 +9,16 @@ cut from. Every change a user can see adds a line under Unreleased.
 
 ## [table 0.1.0] - 2026-12-22
 
-A new module: tables of millions of rows, for LimeKit's Data Studio. 315 KB
-(126 KB gzipped); budget 320,000.
+A new module: tables of millions of rows, for LimeKit's Data Studio. 329 KB
+(132 KB gzipped); budget 335,000.
 
 ### Added
 
 - A streaming CSV reader into columns, a sniffer (separator, title rows,
   header), and writers for CSV and JSON. A file that quotes only where
   needed, or everywhere, comes back byte for byte.
+- `writeSheet`: the rows of an Excel worksheet with typed cells that show
+  what the file showed (decimals, grouping, currency), codes left as text.
 - Text kept as read, with numbers (exact decimals), dates, dates and times
   and yes/no as readings beside it; guessing over every row, with the cases
   to ask about marked.
