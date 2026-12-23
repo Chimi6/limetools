@@ -168,7 +168,7 @@ impl Finder {
 /// Boxes on one face become one: the best one's score, and the mean of all
 /// of them, weighted by score, for the rest. Best first.
 fn join(found: &mut Vec<Face>) {
-    found.sort_by(|a, b| b.score.total_cmp(&a.score));
+    found.sort_unstable_by(|a, b| b.score.total_cmp(&a.score));
     let mut kept = 0;
     while kept < found.len() {
         let best = found[kept];
@@ -217,12 +217,14 @@ impl Faces {
     /// Takes the short-range network's `.ltnet` file.
     pub fn load_near(&mut self, file: &[u8]) -> Result<(), Error> {
         let grids = vec![Grid { side: 16, each: 2 }, Grid { side: 8, each: 6 }];
+        self.near = None;
         self.near = Some(Finder::new(file, 128, grids)?);
         Ok(())
     }
 
     /// Takes the full-range network's `.ltnet` file.
     pub fn load_far(&mut self, file: &[u8]) -> Result<(), Error> {
+        self.far = None;
         self.far = Some(Finder::new(file, 192, vec![Grid { side: 48, each: 1 }])?);
         Ok(())
     }
@@ -246,7 +248,7 @@ impl Faces {
         }
         // A face both found is the better score's: the two draw their boxes
         // a little differently, and a mean of them would fit neither.
-        self.all.sort_by(|a, b| b.score.total_cmp(&a.score));
+        self.all.sort_unstable_by(|a, b| b.score.total_cmp(&a.score));
         let mut kept = 0;
         for i in 0..self.all.len() {
             let f = self.all[i];
