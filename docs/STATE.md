@@ -195,6 +195,12 @@ Update this file in the same commit as the change it describes.
   - Module 450 KB, 159 KB brotli (pdf-lib 166 KB), budget 470,000.
   - Next: true redaction and recompression (0.2), the move onto Sublime's
     facade.
+- 2026-12-23: **vision 0.2.0**, on the branch `vision-0.2`, not released:
+  `Person`, `Faces`, `Mesh` for LimeKit's Photo Booth, six more operators
+  and named outputs in the file format (0.1.0's files still load). Compared
+  with MediaPipe 1.5 on the same pixels, and measured on 4,200 faces of
+  every skin tone: worse for the darkest skin in dim, noisy light
+  (`crates/vision/README.md`). 133 KB; person 4 ms, faces 19, mesh 10.
 - 2026-12-23: **vision 0.1.0** (`crates/vision`, `wasm/vision`), released:
   press on a thing, get its mask, for
   LimeKit's Sticker Cutout. MagicTouch v1 on matte's kernels, weights

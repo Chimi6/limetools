@@ -7,6 +7,24 @@ cut from. Every change a user can see adds a line under Unreleased.
 
 ## [Unreleased]
 
+### vision 0.2.0 (to be released)
+
+People and faces in live video, for LimeKit's Photo Booth. 133 KB (54 KB
+gzipped); budget 145,000. `picture` and `press` as before, with the same
+masks to the byte (24 photos).
+
+- `person`: a mask of the people in a frame, 4 ms. `faces`: where faces are,
+  with one or both of two networks, near and far. `mesh`: 478 points on a
+  face and where to look for it in the next frame, 10 ms.
+- Pixels are kept in memory that is only ever made larger: from frame to
+  frame nothing of a frame's or a network's size is allocated. `null` for a
+  picture means the pixels of the call before.
+- `convert.mjs` reads MediaPipe's selfie segmenter, BlazeFace (both ranges)
+  and Face Mesh V2: hard swish, PReLU, 2 x 2 pooling and transposed
+  convolution, channels of zeros, several outputs. Files of 0.1.0 still load,
+  and MagicTouch converts to the same bytes.
+- Where faces are found less well, and for whom: `crates/vision/README.md`.
+
 ## [vision 0.1.0] - 2026-12-23
 
 A new module: press on a thing in a picture, get its mask. For LimeKit's

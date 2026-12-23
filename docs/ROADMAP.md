@@ -70,8 +70,8 @@ matters to a browser tool: speed, size, robustness.
   group, columns across. Next: formulas, number formats, a JSON reader.
   Then functions over rows, unpivot. Threads only if a budget needs them.
 
-- **vision 0.1.0**: press on a thing, get its mask. Next: int8 weights and
-  the ops of the Photo Booth's networks (a person mask, faces, landmarks).
+- **vision 0.1.0**: press on a thing, get its mask. **0.2.0**: people,
+  faces and points on a face in live video. Next: threads for the press.
 
 - **matte 0.1.0**: background removal; a from-scratch runtime for IS-Net
   and models made of the same operators (2.4 to 3x faster than
