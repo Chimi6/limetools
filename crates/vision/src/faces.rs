@@ -248,7 +248,8 @@ impl Faces {
         }
         // A face both found is the better score's: the two draw their boxes
         // a little differently, and a mean of them would fit neither.
-        self.all.sort_unstable_by(|a, b| b.score.total_cmp(&a.score));
+        self.all
+            .sort_unstable_by(|a, b| b.score.total_cmp(&a.score));
         let mut kept = 0;
         for i in 0..self.all.len() {
             let f = self.all[i];
