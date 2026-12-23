@@ -7,6 +7,19 @@ cut from. Every change a user can see adds a line under Unreleased.
 
 ## [Unreleased]
 
+### vision 0.1.0 (to be released)
+
+A new module: press on a thing in a picture, get its mask. For LimeKit's
+Sticker Cutout. 86 KB (35 KB gzipped); budget 90,000.
+
+- `Vision`: `loadPress`, `picture`, `press`. One thread, SIMD, about 0.11 s
+  a press on a desktop, 46 MB of working memory.
+- `convert.mjs`: MagicTouch v1 (Google, Apache-2.0) from TensorFlow Lite to
+  version 2 of the weights format, fp16 weights copied bit for bit.
+- The reader checks every index and size of a network file and bounds the
+  memory and arithmetic it can ask for.
+- `matte` is not changed: its modules are the same to the byte.
+
 ## [table 0.2.0] - 2026-12-22
 
 Two tables brought together, and one summed up. For LimeKit's Data Studio.

@@ -69,6 +69,11 @@ Image Segmentation", ECCV 2022) as run by IMG.LY's @imgly/background-removal
 1.7 (AGPL-3.0). No model weights are part of this repository or of any
 release: models are converted by wasm/matte/convert.mjs where they are used.
 
+crates/vision runs, and wasm/vision/convert.mjs converts, MagicTouch v1
+(Apache License 2.0, Copyright Google); its weights are not part of this
+repository or of any release. The converter's field numbers are those of
+LiteRT's schema.fbs (Apache License 2.0, Copyright the TensorFlow Authors).
+
 wasm/matte/fixtures/tiny.onnx is a miniature network with random weights made
 by bench/matte/make_fixture.py; tiny-ort.f32 is onnxruntime's output for it.
 bench/matte/make_images.py draws its own test pictures (no photographs).

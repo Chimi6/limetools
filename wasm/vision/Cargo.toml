@@ -1,0 +1,20 @@
+[package]
+name = "limetools-vision-wasm"
+version = "0.1.0"
+description = "The vision module (press on a thing in a picture) as a dependency-free WebAssembly module"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish = false
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+vision = { package = "limetools-vision", path = "../../crates/vision" }
+
+[lints.rust]
+# The export layer: the host's pointers into the module's memory. Each
+# block says why it holds.
+unsafe_code = "allow"

@@ -195,6 +195,12 @@ Update this file in the same commit as the change it describes.
   - Module 450 KB, 159 KB brotli (pdf-lib 166 KB), budget 470,000.
   - Next: true redaction and recompression (0.2), the move onto Sublime's
     facade.
+- 2026-12-23: **vision 0.1.0** (`crates/vision`, `wasm/vision`), on the
+  branch `vision`, not released: press on a thing, get its mask, for
+  LimeKit's Sticker Cutout. MagicTouch v1 on matte's kernels, weights
+  format version 2 (a file states no sizes to take on trust), a converter
+  from TensorFlow Lite. 86 KB; about 0.11 s a press on one thread. `matte`
+  unchanged, its modules checked to be byte for byte those of 0.1.0.
 - 2026-12-10: **matte 0.1.0** (`crates/matte`, `wasm/matte`): our own
   neural-network runtime for LimeKit's Background Remover, running IS-Net
   from IMG.LY's fp16 weights (converted by `wasm/matte/convert.mjs` at

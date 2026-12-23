@@ -82,6 +82,9 @@ jobs:
       - run: cargo clippy --release --target wasm32-unknown-unknown -p limetools-matte-wasm -- -D warnings
         env:
           RUSTFLAGS: "-D warnings -C target-feature=+simd128"
+      - run: cargo clippy --release --target wasm32-unknown-unknown -p limetools-vision-wasm -- -D warnings
+        env:
+          RUSTFLAGS: "-D warnings -C target-feature=+simd128"
       - run: cargo clippy --release --target wasm32-wasip1-threads -p limetools-matte-wasm -- -D warnings
         env:
           RUSTFLAGS: "-D warnings -C target-feature=+simd128"

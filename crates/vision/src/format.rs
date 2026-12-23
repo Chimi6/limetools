@@ -1,0 +1,327 @@
+//! The network file, version 2 of limetools' weights format (version 1 is
+//! `matte::format`). Little-endian; written by `wasm/vision/convert.mjs`.
+//!
+//! ```text
+//! 0   "LTNET002"
+//! 8   u32 height, width, channels of the input (tensor 0)
+//! 20  u32 op count N
+//! 24  u32 weight count (fp16 values)
+//! 28  u32 zero
+//! 32  u32 op[N][10]     kind, a, b, p0, p1, p2, p3, act, w, bias
+//! ... fp16 weights, to the end of the file
+//! ```
+//!
+//! Op `i` makes tensor `i + 1`, and reads only tensors `0..=i`, so a file
+//! cannot name a tensor that is not there yet; the last op's tensor is the
+//! output. `act` is 0 none, 1 ReLU, 2 ReLU6. Words an op does not use are
+//! zero.
+//!
+//! | kind | op | words |
+//! |--:|---|---|
+//! | 1 | convolution of `a` | p0 channels out, p1 kernel, p2 stride, p3 1 for "same" padding; weights `[out][in][k][k]` at `w`, bias `[out]` at `bias` |
+//! | 2 | depthwise convolution of `a` | p0 zero, p1 to p3 as above; weights `[channels][k][k]` |
+//! | 3 | `a + b` | |
+//! | 4 | `a * b`, `b` of `a`'s size or 1 x 1 | |
+//! | 5 | mean of `a` over the picture | |
+//! | 6 | logistic function of `a` | |
+//! | 7 | bilinear resizing of `a`, half-pixel centres | p0 height, p1 width |
+//! | 8 | channels of `a`, then of `b` | |
+//!
+//! "Same" padding is TensorFlow's: `ceil(size / stride)` out, and of an odd
+//! padding the smaller half first.
+
+use crate::Error;
+
+/// A tensor's size.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Shape {
+    pub h: usize,
+    pub w: usize,
+    pub c: usize,
+}
+
+/// What follows an op.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Act {
+    None,
+    Relu,
+    Relu6,
+}
+
+/// Kernel, stride and the padding before the first row and column.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Window {
+    pub k: usize,
+    pub stride: usize,
+    pub top: usize,
+    pub left: usize,
+}
+
+/// One operator; it makes the tensor after those of the ops before it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Op {
+    Conv {
+        a: usize,
+        win: Window,
+        act: Act,
+        w: usize,
+        bias: usize,
+    },
+    Depthwise {
+        a: usize,
+        win: Window,
+        act: Act,
+        w: usize,
+        bias: usize,
+    },
+    Add {
+        a: usize,
+        b: usize,
+        act: Act,
+    },
+    Mul {
+        a: usize,
+        b: usize,
+        act: Act,
+    },
+    Mean {
+        a: usize,
+    },
+    Sigmoid {
+        a: usize,
+    },
+    Resize {
+        a: usize,
+    },
+    Concat {
+        a: usize,
+        b: usize,
+    },
+}
+
+impl Op {
+    /// The tensors the op reads.
+    pub fn inputs(&self) -> ([usize; 2], usize) {
+        match *self {
+            Op::Conv { a, .. }
+            | Op::Depthwise { a, .. }
+            | Op::Mean { a }
+            | Op::Sigmoid { a }
+            | Op::Resize { a } => ([a, 0], 1),
+            Op::Add { a, b, .. } | Op::Mul { a, b, .. } | Op::Concat { a, b } => ([a, b], 2),
+        }
+    }
+}
+
+pub const MAGIC: &[u8; 8] = b"LTNET002";
+pub const HEAD: usize = 32;
+pub const OP_WORDS: usize = 10;
+/// The most a file may ask for. The networks in use stay far below: the
+/// press network has 101 ops, sides of 512 and 1152 channels, and does 2.1
+/// thousand million multiply-adds.
+pub const MAX_OPS: usize = 1024;
+pub const MAX_SIDE: usize = 2048;
+pub const MAX_CHANNELS: usize = 4096;
+pub const MAX_WORK: u64 = 60_000_000_000;
+
+/// A checked network. `shapes[i + 1]` is what `ops[i]` makes.
+pub struct Net<'a> {
+    pub ops: Vec<Op>,
+    pub shapes: Vec<Shape>,
+    /// Multiply-adds of one run (at least one per value made).
+    pub work: u64,
+    weights: &'a [u8],
+}
+
+impl<'a> Net<'a> {
+    /// Reads and checks a file. Nothing larger than the op table is
+    /// allocated here, and that only once the file is known to hold it.
+    pub fn parse(data: &'a [u8]) -> Result<Net<'a>, Error> {
+        let bad = |what: &'static str| Error::BadModel(what);
+        if data.len() < HEAD || &data[..8] != MAGIC {
+            return Err(bad("not a limetools network (magic)"));
+        }
+        let word = |i: usize| -> usize {
+            let at = 8 + 4 * i;
+            u32::from_le_bytes([data[at], data[at + 1], data[at + 2], data[at + 3]]) as usize
+        };
+        let input = Shape {
+            h: word(0),
+            w: word(1),
+            c: word(2),
+        };
+        let (n, count, zero) = (word(3), word(4), word(5));
+        if n == 0 || n > MAX_OPS {
+            return Err(bad("op count"));
+        }
+        // n is small now; the weights' length is checked in 64 bits.
+        let weights_at = HEAD + n * OP_WORDS * 4;
+        if zero != 0 || data.len() as u64 != weights_at as u64 + 2 * count as u64 {
+            return Err(bad("file length"));
+        }
+        let weights = &data[weights_at..];
+        // Exponent bits all ones: infinity or not a number.
+        if weights.chunks_exact(2).any(|b| b[1] & 0x7c == 0x7c) {
+            return Err(bad("a weight is not a number"));
+        }
+        let fits = |s: Shape| {
+            (1..=MAX_SIDE).contains(&s.h)
+                && (1..=MAX_SIDE).contains(&s.w)
+                && (1..=MAX_CHANNELS).contains(&s.c)
+        };
+        if !fits(input) {
+            return Err(bad("input size"));
+        }
+        let mut shapes = Vec::with_capacity(n + 1);
+        shapes.push(input);
+        let mut ops = Vec::with_capacity(n);
+        let mut work = 0u64;
+        for i in 0..n {
+            let v = |k: usize| word(6 + i * OP_WORDS + k);
+            let (kind, a, b) = (v(0), v(1), v(2));
+            if a > i || b > i {
+                return Err(bad("an op reads a tensor not made before it"));
+            }
+            let (sa, sb) = (shapes[a], shapes[b]);
+            let act = match v(7) {
+                0 => Act::None,
+                1 => Act::Relu,
+                2 => Act::Relu6,
+                _ => return Err(bad("activation")),
+            };
+            // Every word the op has no use for must be zero.
+            let unused = |ks: &[usize]| ks.iter().all(|&k| v(k) == 0);
+            let window = || -> Result<(Window, usize, usize), Error> {
+                let (k, stride, same) = (v(4), v(5), v(6));
+                if !matches!(k, 1 | 3 | 5) || !(1..=2).contains(&stride) || same > 1 {
+                    return Err(bad("kernel, stride or padding"));
+                }
+                let side = |n: usize| -> Option<(usize, usize)> {
+                    if same == 1 {
+                        let out = n.div_ceil(stride);
+                        Some((out, ((out - 1) * stride + k).saturating_sub(n) / 2))
+                    } else {
+                        Some((n.checked_sub(k)? / stride + 1, 0))
+                    }
+                };
+                let small = bad("a picture smaller than its kernel");
+                let (h, top) = side(sa.h).ok_or(small)?;
+                let (w, left) = side(sa.w).ok_or(small)?;
+                Ok((
+                    Window {
+                        k,
+                        stride,
+                        top,
+                        left,
+                    },
+                    h,
+                    w,
+                ))
+            };
+            // `len` values from `at`, all inside the file.
+            let inside = |at: usize, len: u64| at as u64 + len <= count as u64;
+            let (op, shape, macs) = match kind {
+                1 | 2 => {
+                    let (win, h, w) = window()?;
+                    let c = if kind == 1 { v(3) } else { sa.c };
+                    let out = Shape { h, w, c };
+                    if !unused(&[2]) || (kind == 2 && !unused(&[3])) || !fits(out) {
+                        return Err(bad("convolution"));
+                    }
+                    let (at, bias) = (v(8), v(9));
+                    let per = if kind == 1 { sa.c } else { 1 } as u64 * (win.k * win.k) as u64;
+                    if !inside(at, per * c as u64) || !inside(bias, c as u64) {
+                        return Err(bad("weights out of range"));
+                    }
+                    let macs = per * (h * w) as u64 * c as u64;
+                    let op = if kind == 1 {
+                        Op::Conv {
+                            a,
+                            win,
+                            act,
+                            w: at,
+                            bias,
+                        }
+                    } else {
+                        Op::Depthwise {
+                            a,
+                            win,
+                            act,
+                            w: at,
+                            bias,
+                        }
+                    };
+                    (op, out, macs)
+                }
+                3 | 4 => {
+                    let whole = sa == sb;
+                    let broadcast = kind == 4 && sb.h == 1 && sb.w == 1 && sb.c == sa.c;
+                    if !unused(&[3, 4, 5, 6, 8, 9]) || !(whole || broadcast) {
+                        return Err(bad("sizes of a sum or product"));
+                    }
+                    let op = if kind == 3 {
+                        Op::Add { a, b, act }
+                    } else {
+                        Op::Mul { a, b, act }
+                    };
+                    (op, sa, 0)
+                }
+                5 if unused(&[2, 3, 4, 5, 6, 7, 8, 9]) => (
+                    Op::Mean { a },
+                    Shape {
+                        h: 1,
+                        w: 1,
+                        c: sa.c,
+                    },
+                    0,
+                ),
+                6 if unused(&[2, 3, 4, 5, 6, 7, 8, 9]) => (Op::Sigmoid { a }, sa, 0),
+                7 if unused(&[2, 5, 6, 7, 8, 9]) => {
+                    let s = Shape {
+                        h: v(3),
+                        w: v(4),
+                        c: sa.c,
+                    };
+                    (Op::Resize { a }, s, 0)
+                }
+                8 if unused(&[3, 4, 5, 6, 7, 8, 9]) && (sa.h, sa.w) == (sb.h, sb.w) => {
+                    let s = Shape {
+                        c: sa.c + sb.c,
+                        ..sa
+                    };
+                    (Op::Concat { a, b }, s, 0)
+                }
+                _ => return Err(bad("unknown op, or a word it does not use")),
+            };
+            if !fits(shape) {
+                return Err(bad("tensor size"));
+            }
+            // A tensor has at most 2^34 values and a kernel 4096 * 25 taps,
+            // so neither this sum nor a product above can pass 64 bits.
+            work += macs.max((shape.h * shape.w) as u64 * shape.c as u64);
+            if work > MAX_WORK {
+                return Err(bad("more work than any network here needs"));
+            }
+            ops.push(op);
+            shapes.push(shape);
+        }
+        Ok(Net {
+            ops,
+            shapes,
+            work,
+            weights,
+        })
+    }
+
+    pub fn output(&self) -> Shape {
+        self.shapes[self.shapes.len() - 1]
+    }
+
+    /// `out.len()` weights from `at`, as float32.
+    pub fn weights_into(&self, at: usize, out: &mut [f32]) {
+        let bytes = &self.weights[2 * at..2 * (at + out.len())];
+        for (o, b) in out.iter_mut().zip(bytes.chunks_exact(2)) {
+            *o = matte::f16::to_f32(u16::from_le_bytes([b[0], b[1]]));
+        }
+    }
+}

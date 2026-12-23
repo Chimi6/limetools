@@ -1,0 +1,32 @@
+[package]
+name = "limetools-vision"
+version = "0.1.0"
+description = "Small vision networks on the matte kernels: press on a thing in a picture and get its mask"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+keywords = ["segmentation", "interactive", "neural-network", "wasm", "simd"]
+categories = ["multimedia::images", "science", "wasm"]
+publish = false
+
+[lib]
+name = "vision"
+
+[features]
+# A file writer and a plain reference interpreter, for the tests. Never part
+# of the shipped module.
+testkit = []
+
+[dependencies]
+matte = { package = "limetools-matte", path = "../matte" }
+
+[dev-dependencies]
+limetools-vision = { path = ".", features = ["testkit"] }
+
+[lints]
+workspace = true
+
+[[example]]
+name = "press"

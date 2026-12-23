@@ -46,3 +46,7 @@ opt-level = 3
 
 [profile.release.package.limetools-matte-wasm]
 opt-level = 3
+
+# vision runs its networks on matte's kernels, for the same reason.
+[profile.release.package.limetools-vision]
+opt-level = 3
