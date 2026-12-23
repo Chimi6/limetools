@@ -36,7 +36,8 @@ reader could take on trust: op `i` makes tensor `i + 1` and can only read
 those before it, shapes are worked out here, and each op's weights must lie
 in the file, whose length must be exactly right. Words an op does not use
 must be zero and weights must be numbers. Sides (2048), channels (4096), ops
-(1024), arithmetic (60 thousand million multiply-adds) and memory (192 MB)
+(1024), arithmetic (60 thousand million multiply-adds) and memory (192 MB
+for tensors, 192 MB for unpacked weights)
 have limits, checked in 64 bits before anything of that size is made. The
 tests set every word of the head and the op table to 13 telling values, do
 4,000 rounds of random damage and cut the file at every length; whatever is

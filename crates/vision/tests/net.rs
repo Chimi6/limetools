@@ -153,6 +153,26 @@ fn a_file_cannot_ask_for_too_much() {
     assert!(matches!(Runner::new(&net), Err(Error::OutOfMemory)));
 }
 
+/// A small file whose ops all use the same weights would unpack to a copy
+/// for each: 200 of 512 x 512 are 210 MB from half a megabyte.
+#[test]
+fn shared_weights_do_not_multiply_without_end() {
+    let file = |ops: u32| {
+        let mut f = Writer::new(1, 1, 512);
+        f.weights = vec![0; 512 * 512 + 512];
+        for i in 0..ops {
+            f.op([1, i, 0, 512, 1, 1, 0, 0, 0, 512 * 512]);
+        }
+        f.file()
+    };
+    let few = file(3);
+    assert!(Runner::new(&Net::parse(&few).expect("a good file")).is_ok());
+    let many = file(200);
+    assert!(many.len() < 600_000);
+    let net = Net::parse(&many).expect("nothing wrong with its sizes");
+    assert!(matches!(Runner::new(&net), Err(Error::OutOfMemory)));
+}
+
 #[test]
 fn weights_must_be_numbers() {
     let mut f = every_op(&mut Rng(3), 16, 16);

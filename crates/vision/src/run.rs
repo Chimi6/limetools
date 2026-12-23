@@ -30,6 +30,16 @@ fn floats(n: usize) -> Result<Vec<f32>, Error> {
     Ok(v)
 }
 
+/// The most the packed weights of all ops may take, in floats (192 MB). Ops
+/// may share weights in the file, but each packs its own copy of them.
+pub const MAX_PACKED: usize = 48 << 20;
+
+/// Room for `n` packed weights, taken from what is `left`.
+fn packed_room(n: usize, left: &mut usize) -> Result<Vec<f32>, Error> {
+    *left = left.checked_sub(n).ok_or(Error::OutOfMemory)?;
+    floats(n)
+}
+
 fn geom(a: Shape, o: Shape, win: crate::format::Window, relu: bool) -> gemm::Geom {
     gemm::Geom {
         cin: a.c,
@@ -47,6 +57,7 @@ impl Runner {
         let plan = Plan::new(net)?;
         let pool = Pool::new(1);
         let mut packed = Vec::with_capacity(net.ops.len());
+        let mut left = MAX_PACKED;
         for (i, op) in net.ops.iter().enumerate() {
             let (s, o) = (net.shapes[op.inputs().0[0]], net.shapes[i + 1]);
             packed.push(match *op {
@@ -57,7 +68,7 @@ impl Runner {
                         return Err(Error::BadModel("padding differs across and down"));
                     }
                     let g = geom(s, o, win, false);
-                    let mut p = floats(gemm::gemm_packed_len(&g))?;
+                    let mut p = packed_room(gemm::gemm_packed_len(&g), &mut left)?;
                     let per = s.c * win.k * win.k;
                     gemm::pack_gemm(
                         &pool,
@@ -71,7 +82,7 @@ impl Runner {
                 Op::Depthwise { win, w, bias, .. } => {
                     // Bias, then for each tap a value per channel.
                     let taps = win.k * win.k;
-                    let mut p = floats(s.c * (taps + 1))?;
+                    let mut p = packed_room(s.c * (taps + 1), &mut left)?;
                     net.weights_into(bias, &mut p[..s.c]);
                     let mut row = [0f32; 25];
                     for c in 0..s.c {

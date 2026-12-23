@@ -7,7 +7,7 @@ cut from. Every change a user can see adds a line under Unreleased.
 
 ## [Unreleased]
 
-### vision 0.1.0 (to be released)
+## [vision 0.1.0] - 2026-12-23
 
 A new module: press on a thing in a picture, get its mask. For LimeKit's
 Sticker Cutout. 86 KB (35 KB gzipped); budget 90,000.
