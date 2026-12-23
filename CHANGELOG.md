@@ -7,7 +7,7 @@ cut from. Every change a user can see adds a line under Unreleased.
 
 ## [Unreleased]
 
-### vision 0.2.0 (to be released)
+## [vision 0.2.0] - 2026-12-23
 
 People and faces in live video, for LimeKit's Photo Booth. 133 KB (54 KB
 gzipped); budget 145,000. `picture` and `press` as before, with the same
