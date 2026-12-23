@@ -6,15 +6,16 @@
 //! 8   u32 height, width, channels of the input (tensor 0)
 //! 20  u32 op count N
 //! 24  u32 weight count (fp16 values)
-//! 28  u32 zero
+//! 28  u32 named output count X; 0: the last op's tensor is the one output
 //! 32  u32 op[N][10]     kind, a, b, p0, p1, p2, p3, act, w, bias
+//!     u32 output[X]     tensors, in the order the network gives them
 //! ... fp16 weights, to the end of the file
 //! ```
 //!
 //! Op `i` makes tensor `i + 1`, and reads only tensors `0..=i`, so a file
-//! cannot name a tensor that is not there yet; the last op's tensor is the
-//! output. `act` is 0 none, 1 ReLU, 2 ReLU6. Words an op does not use are
-//! zero.
+//! cannot name a tensor that is not there yet. `act` is 0 none, 1 ReLU, 2
+//! ReLU6, 3 hard swish (`x * relu6(x + 3) / 6`). Words an op does not use
+//! are zero.
 //!
 //! | kind | op | words |
 //! |--:|---|---|
@@ -26,6 +27,10 @@
 //! | 6 | logistic function of `a` | |
 //! | 7 | bilinear resizing of `a`, half-pixel centres | p0 height, p1 width |
 //! | 8 | channels of `a`, then of `b` | |
+//! | 9 | PReLU of `a`: below zero, times a slope per channel | slopes `[channels]` at `w` |
+//! | 10 | `a` with channels of zeros after its own | p0 channels out |
+//! | 11 | the largest of each 2 x 2, stride 2; even sizes only | |
+//! | 12 | transposed convolution of `a`, 2 x 2, stride 2 | p0 channels out; weights `[out][in][2][2]`, bias `[out]` |
 //!
 //! "Same" padding is TensorFlow's: `ceil(size / stride)` out, and of an odd
 //! padding the smaller half first.
@@ -46,6 +51,7 @@ pub enum Act {
     None,
     Relu,
     Relu6,
+    HardSwish,
 }
 
 /// Kernel, stride and the padding before the first row and column.
@@ -97,6 +103,24 @@ pub enum Op {
         a: usize,
         b: usize,
     },
+    Prelu {
+        a: usize,
+        w: usize,
+    },
+    /// Channels of zeros after `a`'s own.
+    Widen {
+        a: usize,
+    },
+    MaxPool {
+        a: usize,
+    },
+    /// Transposed convolution, 2 x 2 with stride 2.
+    Double {
+        a: usize,
+        act: Act,
+        w: usize,
+        bias: usize,
+    },
 }
 
 impl Op {
@@ -107,7 +131,11 @@ impl Op {
             | Op::Depthwise { a, .. }
             | Op::Mean { a }
             | Op::Sigmoid { a }
-            | Op::Resize { a } => ([a, 0], 1),
+            | Op::Resize { a }
+            | Op::Prelu { a, .. }
+            | Op::Widen { a }
+            | Op::MaxPool { a }
+            | Op::Double { a, .. } => ([a, 0], 1),
             Op::Add { a, b, .. } | Op::Mul { a, b, .. } | Op::Concat { a, b } => ([a, b], 2),
         }
     }
@@ -123,11 +151,14 @@ pub const MAX_OPS: usize = 1024;
 pub const MAX_SIDE: usize = 2048;
 pub const MAX_CHANNELS: usize = 4096;
 pub const MAX_WORK: u64 = 60_000_000_000;
+pub const MAX_OUTPUTS: usize = 8;
 
 /// A checked network. `shapes[i + 1]` is what `ops[i]` makes.
 pub struct Net<'a> {
     pub ops: Vec<Op>,
     pub shapes: Vec<Shape>,
+    /// The tensors the network gives, in order. Never empty.
+    pub outputs: Vec<usize>,
     /// Multiply-adds of one run (at least one per value made).
     pub work: u64,
     weights: &'a [u8],
@@ -150,13 +181,16 @@ impl<'a> Net<'a> {
             w: word(1),
             c: word(2),
         };
-        let (n, count, zero) = (word(3), word(4), word(5));
+        let (n, count, named) = (word(3), word(4), word(5));
         if n == 0 || n > MAX_OPS {
             return Err(bad("op count"));
         }
         // n is small now; the weights' length is checked in 64 bits.
-        let weights_at = HEAD + n * OP_WORDS * 4;
-        if zero != 0 || data.len() as u64 != weights_at as u64 + 2 * count as u64 {
+        if named > MAX_OUTPUTS {
+            return Err(bad("output count"));
+        }
+        let weights_at = HEAD + (n * OP_WORDS + named) * 4;
+        if data.len() as u64 != weights_at as u64 + 2 * count as u64 {
             return Err(bad("file length"));
         }
         let weights = &data[weights_at..];
@@ -187,13 +221,14 @@ impl<'a> Net<'a> {
                 0 => Act::None,
                 1 => Act::Relu,
                 2 => Act::Relu6,
+                3 => Act::HardSwish,
                 _ => return Err(bad("activation")),
             };
             // Every word the op has no use for must be zero.
             let unused = |ks: &[usize]| ks.iter().all(|&k| v(k) == 0);
             let window = || -> Result<(Window, usize, usize), Error> {
                 let (k, stride, same) = (v(4), v(5), v(6));
-                if !matches!(k, 1 | 3 | 5) || !(1..=2).contains(&stride) || same > 1 {
+                if !matches!(k, 1 | 2 | 3 | 5) || !(1..=2).contains(&stride) || same > 1 {
                     return Err(bad("kernel, stride or padding"));
                 }
                 let side = |n: usize| -> Option<(usize, usize)> {
@@ -291,6 +326,40 @@ impl<'a> Net<'a> {
                     };
                     (Op::Concat { a, b }, s, 0)
                 }
+                9 if unused(&[2, 3, 4, 5, 6, 7, 9]) => {
+                    if !inside(v(8), sa.c as u64) {
+                        return Err(bad("weights out of range"));
+                    }
+                    (Op::Prelu { a, w: v(8) }, sa, 0)
+                }
+                10 if unused(&[2, 4, 5, 6, 7, 8, 9]) && v(3) >= sa.c => {
+                    (Op::Widen { a }, Shape { c: v(3), ..sa }, 0)
+                }
+                11 if unused(&[2, 3, 4, 5, 6, 7, 8, 9]) && sa.h % 2 == 0 && sa.w % 2 == 0 => {
+                    let s = Shape {
+                        h: sa.h / 2,
+                        w: sa.w / 2,
+                        c: sa.c,
+                    };
+                    (Op::MaxPool { a }, s, 0)
+                }
+                12 if unused(&[2, 4, 5, 6]) => {
+                    let s = Shape {
+                        h: sa.h * 2,
+                        w: sa.w * 2,
+                        c: v(3),
+                    };
+                    // Before the weights' extent is worked out from them.
+                    if !fits(s) {
+                        return Err(bad("tensor size"));
+                    }
+                    let (w, bias) = (v(8), v(9));
+                    if !inside(w, 4 * sa.c as u64 * s.c as u64) || !inside(bias, s.c as u64) {
+                        return Err(bad("weights out of range"));
+                    }
+                    let macs = (s.h * s.w) as u64 * sa.c as u64 * s.c as u64;
+                    (Op::Double { a, act, w, bias }, s, macs)
+                }
                 _ => return Err(bad("unknown op, or a word it does not use")),
             };
             if !fits(shape) {
@@ -305,16 +374,29 @@ impl<'a> Net<'a> {
             ops.push(op);
             shapes.push(shape);
         }
+        let mut outputs = Vec::with_capacity(named.max(1));
+        for i in 0..named {
+            let t = word(6 + n * OP_WORDS + i);
+            if t == 0 || t > n || outputs.contains(&t) {
+                return Err(bad("output"));
+            }
+            outputs.push(t);
+        }
+        if named == 0 {
+            outputs.push(n);
+        }
         Ok(Net {
             ops,
             shapes,
+            outputs,
             work,
             weights,
         })
     }
 
-    pub fn output(&self) -> Shape {
-        self.shapes[self.shapes.len() - 1]
+    /// The size of the network's output number `k`.
+    pub fn output(&self, k: usize) -> Shape {
+        self.shapes[self.outputs[k]]
     }
 
     /// `out.len()` weights from `at`, as float32.

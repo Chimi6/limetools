@@ -28,6 +28,8 @@ pub struct Writer {
     pub input: Shape,
     pub ops: Vec<[u32; 10]>,
     pub weights: Vec<u16>,
+    /// Named outputs; none: the last tensor.
+    pub outputs: Vec<u32>,
 }
 
 impl Writer {
@@ -36,6 +38,7 @@ impl Writer {
             input: Shape { h, w, c },
             ops: Vec::new(),
             weights: Vec::new(),
+            outputs: Vec::new(),
         }
     }
     /// Adds an op, returns its tensor.
@@ -67,14 +70,28 @@ impl Writer {
         let kind = if out == 0 { 2 } else { 1 };
         self.op([kind, a, 0, out as u32, k, stride, same, act, w, bias])
     }
+    /// PReLU with random slopes for `c` channels.
+    pub fn prelu(&mut self, rng: &mut Rng, a: u32, c: usize) -> u32 {
+        let w = self.weights.len() as u32;
+        self.weights.extend((0..c).map(|_| rng.half()));
+        self.op([9, a, 0, 0, 0, 0, 0, 0, w, 0])
+    }
+    /// A 2 x 2 transposed convolution with random weights.
+    pub fn double(&mut self, rng: &mut Rng, a: u32, cin: usize, out: usize, act: u32) -> u32 {
+        let w = self.weights.len() as u32;
+        self.weights.extend((0..out * cin * 4).map(|_| rng.half()));
+        let bias = self.weights.len() as u32;
+        self.weights.extend((0..out).map(|_| rng.half()));
+        self.op([12, a, 0, out as u32, 0, 0, 0, act, w, bias])
+    }
     pub fn file(&self) -> Vec<u8> {
         let mut f = MAGIC.to_vec();
         let i = self.input;
         let (n, w) = (self.ops.len(), self.weights.len());
-        for v in [i.h, i.w, i.c, n, w, 0] {
+        for v in [i.h, i.w, i.c, n, w, self.outputs.len()] {
             f.extend((v as u32).to_le_bytes());
         }
-        for v in self.ops.iter().flatten() {
+        for v in self.ops.iter().flatten().chain(&self.outputs) {
             f.extend(v.to_le_bytes());
         }
         for v in &self.weights {
@@ -84,8 +101,8 @@ impl Writer {
     }
 }
 
-/// The network's output for `input` (rows of pixels of channels), in f64.
-pub fn reference(net: &Net, input: &[f32]) -> Vec<f64> {
+/// The network's outputs for `input` (rows of pixels of channels), in f64.
+pub fn reference(net: &Net, input: &[f32]) -> Vec<Vec<f64>> {
     let mut made: Vec<Vec<f64>> = vec![input.iter().map(|&v| v as f64).collect()];
     for (i, op) in net.ops.iter().enumerate() {
         let o = net.shapes[i + 1];
@@ -102,6 +119,7 @@ pub fn reference(net: &Net, input: &[f32]) -> Vec<f64> {
             crate::format::Act::None => v,
             crate::format::Act::Relu => v.max(0.0),
             crate::format::Act::Relu6 => v.clamp(0.0, 6.0),
+            crate::format::Act::HardSwish => v * (v + 3.0).clamp(0.0, 6.0) / 6.0,
         };
         let mut row = vec![0f32; 4096 * 25];
         for c in 0..o.c {
@@ -120,6 +138,11 @@ pub fn reference(net: &Net, input: &[f32]) -> Vec<f64> {
                 let n = win.k * win.k;
                 net.weights_into(w + c * n, &mut row[..n]);
                 net.weights_into(b + c, &mut bias);
+            } else if let Op::Double { w, bias: b, .. } = *op {
+                net.weights_into(w + c * sa.c * 4, &mut row[..sa.c * 4]);
+                net.weights_into(b + c, &mut bias);
+            } else if let Op::Prelu { w, .. } = *op {
+                net.weights_into(w + c, &mut row[..1]);
             }
             for y in 0..o.h {
                 for x in 0..o.w {
@@ -160,6 +183,24 @@ pub fn reference(net: &Net, input: &[f32]) -> Vec<f64> {
                             (get(y0, x0, c) * (1.0 - u) + get(y0, x1, c) * u) * (1.0 - v)
                                 + (get(y1, x0, c) * (1.0 - u) + get(y1, x1, c) * u) * v
                         }
+                        Op::Prelu { .. } if a[at] < 0.0 => a[at] * row[0] as f64,
+                        Op::Prelu { .. } => a[at],
+                        Op::Widen { .. } if c >= sa.c => 0.0,
+                        Op::Widen { .. } => a[(y * o.w + x) * sa.c + c],
+                        Op::MaxPool { .. } => {
+                            let (y, x) = (2 * y as isize, 2 * x as isize);
+                            let top = get(y, x, c).max(get(y, x + 1, c));
+                            top.max(get(y + 1, x, c)).max(get(y + 1, x + 1, c))
+                        }
+                        Op::Double { act: f, .. } => {
+                            // Each input pixel is spread over 2 x 2 outputs.
+                            let mut s = bias[0] as f64;
+                            for ci in 0..sa.c {
+                                s += get((y / 2) as isize, (x / 2) as isize, ci)
+                                    * row[ci * 4 + (y % 2) * 2 + x % 2] as f64;
+                            }
+                            act(s, f)
+                        }
                         Op::Concat { .. } => {
                             let pixel = y * o.w + x;
                             if c < sa.c {
@@ -174,5 +215,5 @@ pub fn reference(net: &Net, input: &[f32]) -> Vec<f64> {
         }
         made.push(out);
     }
-    made.pop().expect("the input at least")
+    net.outputs.iter().map(|&t| made[t].clone()).collect()
 }

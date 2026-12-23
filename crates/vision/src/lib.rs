@@ -1,8 +1,15 @@
 //! # vision
 //!
 //! Small vision networks on the CPU, from scratch, on the kernels of the
-//! `matte` crate. This version has one job, [`Press`]: given a picture and
-//! the point somebody pressed, the mask of the thing under it.
+//! `matte` crate:
+//!
+//! - [`Press`]: given a picture and the point somebody pressed, the mask of
+//!   the thing under it.
+//! - [`Person`]: the mask of the people in a picture, fast enough for video.
+//! - [`Faces`]: where faces are, near and far.
+//! - [`Mesh`]: 478 points on one face, and where to look for it next.
+//!
+//! They find shapes. None of them can tell who somebody is.
 //!
 //! ```no_run
 //! # fn main() -> Result<(), vision::Error> {
@@ -16,16 +23,33 @@
 //! index and size, works out every shape itself, and bounds the memory and
 //! the arithmetic a file can ask for before anything of that size is made.
 
+pub mod faces;
 pub mod format;
+pub mod image;
+pub mod mesh;
+pub mod person;
 pub mod plan;
 pub mod press;
 pub mod run;
 #[cfg(feature = "testkit")]
 pub mod testkit;
 
+pub use faces::{Face, Faces};
 pub use format::Net;
+pub use image::Square;
+pub use mesh::Mesh;
+pub use person::Person;
 pub use press::Press;
 pub use run::Runner;
+
+/// Whether `rgba` is a picture of `w` x `h` pixels.
+pub(crate) fn check(rgba: &[u8], w: usize, h: usize) -> Result<(), Error> {
+    let bytes = w.checked_mul(h).and_then(|n| n.checked_mul(4));
+    if w == 0 || h == 0 || bytes != Some(rgba.len()) {
+        return Err(Error::BadInput);
+    }
+    Ok(())
+}
 
 /// What can go wrong.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

@@ -43,7 +43,9 @@ impl Plan {
                 pad[a] = pad[a].max(need);
             }
         }
-        last[n - 1] = usize::MAX;
+        for &t in &net.outputs {
+            last[t] = usize::MAX;
+        }
         let size = |t: usize| -> u64 {
             let (s, p) = (net.shapes[t], 2 * pad[t] as u64);
             ((s.h as u64 + p) * (s.w as u64 + p) * s.c as u64).div_ceil(4) * 4

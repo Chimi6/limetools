@@ -19,8 +19,8 @@ pub struct Runner {
     packed: Vec<Vec<f32>>,
     arena: Vec<f32>,
     pool: Pool,
+    outputs: Vec<usize>,
     pub input: Shape,
-    pub output: Shape,
 }
 
 fn floats(n: usize) -> Result<Vec<f32>, Error> {
@@ -93,7 +93,34 @@ impl Runner {
                     }
                     p
                 }
-                _ => Vec::new(),
+                Op::Prelu { w, .. } => {
+                    let mut p = packed_room(s.c, &mut left)?;
+                    net.weights_into(w, &mut p);
+                    p
+                }
+                Op::Double { w, bias, .. } => {
+                    // Bias, then for each tap and channel out the channels in.
+                    let mut p = packed_room(o.c * (1 + 4 * s.c), &mut left)?;
+                    net.weights_into(bias, &mut p[..o.c]);
+                    let mut four = [0f32; 4];
+                    for co in 0..o.c {
+                        for ci in 0..s.c {
+                            net.weights_into(w + (co * s.c + ci) * 4, &mut four);
+                            for (t, v) in four.iter().enumerate() {
+                                p[o.c + (t * o.c + co) * s.c + ci] = *v;
+                            }
+                        }
+                    }
+                    p
+                }
+                Op::Add { .. }
+                | Op::Mul { .. }
+                | Op::Mean { .. }
+                | Op::Sigmoid { .. }
+                | Op::Resize { .. }
+                | Op::Concat { .. }
+                | Op::Widen { .. }
+                | Op::MaxPool { .. } => Vec::new(),
             });
         }
         Ok(Runner {
@@ -102,8 +129,8 @@ impl Runner {
             plan,
             packed,
             pool,
+            outputs: net.outputs.clone(),
             input: net.shapes[0],
-            output: net.output(),
         })
     }
 
@@ -113,8 +140,8 @@ impl Runner {
     }
 
     /// Runs the network. `fill` writes row `y` of the input (`w * c`
-    /// values); the output is given back row after row.
-    pub fn run(&mut self, fill: &mut dyn FnMut(usize, &mut [f32]), out: &mut Vec<f32>) {
+    /// values). `read` then gives the outputs. Nothing is allocated.
+    pub fn run(&mut self, fill: &mut dyn FnMut(usize, &mut [f32])) {
         let input = self.plan.views[0];
         for y in 0..input.h {
             let at = input.at(y as isize, 0);
@@ -140,34 +167,46 @@ impl Runner {
                             stride: win.stride,
                             dilation: 1,
                             pad: win.top,
-                            relu: act != Act::None,
+                            relu: matches!(act, Act::Relu | Act::Relu6),
                         };
                         gemm::conv_gemm(&self.pool, arena, &[a], &o, &g, self.packed[i].as_ptr());
-                        if act == Act::Relu6 {
-                            clamp(arena, &o, act);
+                        if act != Act::Relu {
+                            activate(arena, &o, act);
                         }
                     }
                     Op::Depthwise { win, act, .. } => {
                         depthwise(arena, &a, &o, win, &self.packed[i]);
-                        clamp(arena, &o, act);
+                        activate(arena, &o, act);
                     }
                     Op::Add { act, .. } => {
                         kernels::add(&self.pool, arena, &a, &b, &o);
-                        clamp(arena, &o, act);
+                        activate(arena, &o, act);
                     }
                     Op::Mul { act, .. } => {
                         mul(arena, &a, &b, &o);
-                        clamp(arena, &o, act);
+                        activate(arena, &o, act);
                     }
                     Op::Mean { .. } => mean(arena, &a, &o),
                     Op::Sigmoid { .. } => kernels::sigmoid(&self.pool, arena, &a, &o),
                     Op::Resize { .. } => kernels::resize(&self.pool, arena, &a, &o),
                     Op::Concat { .. } => kernels::concat(&self.pool, arena, &a, &b, &o),
+                    Op::Prelu { .. } => prelu(arena, &a, &o, &self.packed[i]),
+                    Op::Widen { .. } => widen(arena, &a, &o),
+                    Op::MaxPool { .. } => kernels::maxpool(&self.pool, arena, &a, &o),
+                    Op::Double { act, .. } => {
+                        double(arena, &a, &o, &self.packed[i]);
+                        activate(arena, &o, act);
+                    }
                 }
                 kernels::zero_border(arena, &o);
             }
         }
-        let o = self.plan.views[self.ops.len()];
+    }
+
+    /// Output number `k` of the last run, row after row. `out` is emptied
+    /// first and grows only the first time.
+    pub fn read(&self, k: usize, out: &mut Vec<f32>) {
+        let o = self.plan.views[self.outputs[k]];
         out.clear();
         for y in 0..o.h {
             let at = o.at(y as isize, 0);
@@ -183,33 +222,125 @@ fn min(x: V, m: V) -> V {
     z.sub(z.sub(x).max(z.sub(m)))
 }
 
-/// Applies an activation in place.
+/// Applies an activation in place (nothing for none).
 ///
 /// # Safety
 /// `arena` holds the view.
-unsafe fn clamp(arena: SyncPtr, v: &View, act: Act) {
+unsafe fn activate(arena: SyncPtr, v: &View, act: Act) {
     if act == Act::None {
         return;
     }
     let n = v.w * v.c;
-    let six = V::splat(6.0);
+    let (six, three, sixth) = (V::splat(6.0), V::splat(3.0), V::splat(1.0 / 6.0));
     for y in 0..v.h {
         // SAFETY: row y of the view is n floats.
         unsafe {
             let p = arena.get().add(v.at(y as isize, 0));
             let mut k = 0;
             while k + 4 <= n {
-                let mut x = V::load(p.add(k)).max(V::zero());
-                if act == Act::Relu6 {
-                    x = min(x, six);
-                }
-                x.store(p.add(k));
+                let x = V::load(p.add(k));
+                let r = match act {
+                    Act::Relu6 => min(x.max(V::zero()), six),
+                    Act::HardSwish => x.mul(min(x.add(three).max(V::zero()), six)).mul(sixth),
+                    Act::Relu | Act::None => x.max(V::zero()),
+                };
+                r.store(p.add(k));
                 k += 4;
             }
             while k < n {
-                let x = (*p.add(k)).max(0.0);
-                *p.add(k) = if act == Act::Relu6 { x.min(6.0) } else { x };
+                let x = *p.add(k);
+                *p.add(k) = match act {
+                    Act::Relu6 => x.clamp(0.0, 6.0),
+                    Act::HardSwish => x * (x + 3.0).clamp(0.0, 6.0) * (1.0 / 6.0),
+                    Act::Relu | Act::None => x.max(0.0),
+                };
                 k += 1;
+            }
+        }
+    }
+}
+
+/// Below zero, times the channel's slope.
+///
+/// # Safety
+/// `arena` holds the views, both of one size; `slopes` has a value a channel.
+unsafe fn prelu(arena: SyncPtr, a: &View, o: &View, slopes: &[f32]) {
+    let c = a.c;
+    assert!(slopes.len() == c);
+    for y in 0..a.h {
+        for x in 0..a.w {
+            // SAFETY: one pixel of `c` values in each view.
+            unsafe {
+                let pa = arena.get().add(a.at(y as isize, x as isize));
+                let po = arena.get().add(o.at(y as isize, x as isize));
+                let mut k = 0;
+                while k + 4 <= c {
+                    let v = V::load(pa.add(k));
+                    let s = V::load(slopes.as_ptr().add(k));
+                    let r = v.max(V::zero()).madd(min(v, V::zero()), s);
+                    r.store(po.add(k));
+                    k += 4;
+                }
+                while k < c {
+                    let v = *pa.add(k);
+                    *po.add(k) = v.max(0.0) + v.min(0.0) * slopes[k];
+                    k += 1;
+                }
+            }
+        }
+    }
+}
+
+/// Copies `a` and puts zeros in the channels after its own.
+///
+/// # Safety
+/// `arena` holds the views; `o` is `a`'s size with as many channels or more.
+unsafe fn widen(arena: SyncPtr, a: &View, o: &View) {
+    for y in 0..a.h {
+        for x in 0..a.w {
+            // SAFETY: `a.c` values in one view, `o.c` in the other.
+            unsafe {
+                let po = arena.get().add(o.at(y as isize, x as isize));
+                let pa = arena.get().add(a.at(y as isize, x as isize));
+                core::ptr::copy_nonoverlapping(pa, po, a.c);
+                core::ptr::write_bytes(po.add(a.c), 0, o.c - a.c);
+            }
+        }
+    }
+}
+
+/// Transposed convolution, 2 x 2 with stride 2: each pixel becomes four,
+/// each a dot product of its channels.
+///
+/// # Safety
+/// `arena` holds the views, `o` twice `a`'s size; `p` is the bias, then for
+/// each tap and channel out a weight per channel in.
+unsafe fn double(arena: SyncPtr, a: &View, o: &View, p: &[f32]) {
+    let (cin, cout) = (a.c, o.c);
+    assert!(p.len() == cout * (1 + 4 * cin));
+    for y in 0..o.h {
+        for x in 0..o.w {
+            // SAFETY: pixel (y / 2, x / 2) of `a`, pixel (y, x) of `o`, and
+            // weights whose number was checked above.
+            unsafe {
+                let pa = arena.get().add(a.at((y / 2) as isize, (x / 2) as isize));
+                let po = arena.get().add(o.at(y as isize, x as isize));
+                let tap = (y % 2) * 2 + x % 2;
+                for co in 0..cout {
+                    let w = p.as_ptr().add(cout + (tap * cout + co) * cin);
+                    let mut acc = V::zero();
+                    let mut k = 0;
+                    while k + 4 <= cin {
+                        acc = acc.madd(V::load(pa.add(k)), V::load(w.add(k)));
+                        k += 4;
+                    }
+                    let mut s = p[co] + acc.sum();
+                    while k < cin {
+                        s += *pa.add(k) * *w.add(k);
+                        k += 1;
+                    }
+                    *po.add(co) = s;
+                }
             }
         }
     }
