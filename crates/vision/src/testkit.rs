@@ -101,6 +101,21 @@ impl Writer {
     }
 }
 
+/// The error function, by Simpson's rule.
+fn erf(x: f64) -> f64 {
+    let x = x.clamp(-7.0, 7.0);
+    let (n, f) = (400, |t: f64| (-t * t).exp());
+    let part = |i: usize| {
+        let share = if i == 0 || i == n {
+            1.0
+        } else {
+            2.0 + 2.0 * (i % 2) as f64
+        };
+        share * f(x * i as f64 / n as f64)
+    };
+    (0..=n).map(part).sum::<f64>() * x / (3 * n) as f64 * std::f64::consts::FRAC_2_SQRT_PI
+}
+
 /// The network's outputs for `input` (rows of pixels of channels), in f64.
 pub fn reference(net: &Net, input: &[f32]) -> Vec<Vec<f64>> {
     let mut made: Vec<Vec<f64>> = vec![input.iter().map(|&v| v as f64).collect()];
@@ -120,6 +135,9 @@ pub fn reference(net: &Net, input: &[f32]) -> Vec<Vec<f64>> {
             crate::format::Act::Relu => v.max(0.0),
             crate::format::Act::Relu6 => v.clamp(0.0, 6.0),
             crate::format::Act::HardSwish => v * (v + 3.0).clamp(0.0, 6.0) / 6.0,
+            crate::format::Act::Gelu => 0.5 * v * (1.0 + erf(v / 2f64.sqrt())),
+            crate::format::Act::HardSigmoid => (v / 6.0 + 0.5).clamp(0.0, 1.0),
+            crate::format::Act::SteepSigmoid => (v / 5.0 + 0.5).clamp(0.0, 1.0),
         };
         let mut row = vec![0f32; 4096 * 25];
         for c in 0..o.c {
@@ -153,8 +171,7 @@ pub fn reference(net: &Net, input: &[f32]) -> Vec<Vec<f64>> {
                             let mut s = bias[0] as f64;
                             for ci in 0..if deep { sa.c } else { 1 } {
                                 for t in 0..win.k * win.k {
-                                    let iy =
-                                        (y * win.stride + t / win.k) as isize - win.top as isize;
+                                    let iy = (y * win.down + t / win.k) as isize - win.top as isize;
                                     let ix =
                                         (x * win.stride + t % win.k) as isize - win.left as isize;
                                     s += get(iy, ix, if deep { ci } else { c })
@@ -191,6 +208,19 @@ pub fn reference(net: &Net, input: &[f32]) -> Vec<Vec<f64>> {
                             let (y, x) = (2 * y as isize, 2 * x as isize);
                             let top = get(y, x, c).max(get(y, x + 1, c));
                             top.max(get(y + 1, x, c)).max(get(y + 1, x + 1, c))
+                        }
+                        Op::Repeat { by, .. } => get((y / by) as isize, (x / by) as isize, c),
+                        Op::Pool { h, w, .. } => {
+                            let part = |t: usize| {
+                                get((y * h + t / w) as isize, (x * w + t % w) as isize, c)
+                            };
+                            (0..h * w).map(part).sum::<f64>() / (h * w) as f64
+                        }
+                        Op::Spread { .. } => {
+                            let (y1, x1) = ((y + 1).min(sa.h - 1), (x + 1).min(sa.w - 1));
+                            let [y, x, y1, x1] = [y, x, y1, x1].map(|v| v as isize);
+                            let top = get(y, x, c).max(get(y, x1, c));
+                            top.max(get(y1, x, c)).max(get(y1, x1, c))
                         }
                         Op::Double { act: f, .. } => {
                             // Each input pixel is spread over 2 x 2 outputs.

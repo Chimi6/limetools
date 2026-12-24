@@ -32,14 +32,14 @@ impl Plan {
             if let Op::Conv { a, win, .. } | Op::Depthwise { a, win, .. } = *op {
                 let (s, o) = (net.shapes[a], net.shapes[i + 1]);
                 // The last window's end, past the start of the picture.
-                let far = |out: usize, inn: usize, before: usize| {
-                    ((out - 1) * win.stride + win.k).saturating_sub(inn + before)
+                let far = |out: usize, inn: usize, before: usize, stride: usize| {
+                    ((out - 1) * stride + win.k).saturating_sub(inn + before)
                 };
                 let need = win
                     .top
                     .max(win.left)
-                    .max(far(o.h, s.h, win.top))
-                    .max(far(o.w, s.w, win.left));
+                    .max(far(o.h, s.h, win.top, win.down))
+                    .max(far(o.w, s.w, win.left, win.stride));
                 pad[a] = pad[a].max(need);
             }
         }

@@ -120,7 +120,10 @@ impl Runner {
                 | Op::Resize { .. }
                 | Op::Concat { .. }
                 | Op::Widen { .. }
-                | Op::MaxPool { .. } => Vec::new(),
+                | Op::MaxPool { .. }
+                | Op::Repeat { .. }
+                | Op::Pool { .. }
+                | Op::Spread { .. } => Vec::new(),
             });
         }
         Ok(Runner {
@@ -132,6 +135,24 @@ impl Runner {
             outputs: net.outputs.clone(),
             input: net.shapes[0],
         })
+    }
+
+    /// Makes room for the same network at another size (`Net::sized` of the
+    /// same file). Weights stay as they are packed; memory only grows.
+    pub fn resize(&mut self, net: &Net) -> Result<(), Error> {
+        if net.ops.len() != self.ops.len() || net.shapes[0].c != self.input.c {
+            return Err(Error::BadModel("another network"));
+        }
+        let plan = Plan::new(net)?;
+        if plan.len > self.arena.len() {
+            // The old room goes first: a page rarely has space for both.
+            self.arena = Vec::new();
+            self.arena = floats(plan.len)?;
+        }
+        self.ops.clone_from(&net.ops);
+        self.plan = plan;
+        self.input = net.shapes[0];
+        Ok(())
     }
 
     /// Bytes held: tensors and packed weights.
@@ -193,6 +214,9 @@ impl Runner {
                     Op::Prelu { .. } => prelu(arena, &a, &o, &self.packed[i]),
                     Op::Widen { .. } => widen(arena, &a, &o),
                     Op::MaxPool { .. } => kernels::maxpool(&self.pool, arena, &a, &o),
+                    Op::Repeat { by, .. } => repeat(arena, &a, &o, by),
+                    Op::Pool { h, w, .. } => pool_mean(arena, &a, &o, h, w),
+                    Op::Spread { .. } => spread(arena, &a, &o),
                     Op::Double { act, .. } => {
                         double(arena, &a, &o, &self.packed[i]);
                         activate(arena, &o, act);
@@ -222,39 +246,154 @@ fn min(x: V, m: V) -> V {
     z.sub(z.sub(x).max(z.sub(m)))
 }
 
+/// Abramowitz and Stegun's 7.1.28:
+/// `erf(x) = 1 - 1 / (1 + a1 x + ... + a6 x^6)^16` for `x >= 0`, right to 3e-7.
+const ERF: [f32; 6] = [
+    0.070_523_08,
+    0.042_282_01,
+    0.009_270_527,
+    0.000_152_014_3,
+    0.000_276_567_2,
+    0.000_043_063_8,
+];
+
+/// `x / 2 * (1 + erf(x / sqrt 2))`: with `erf` odd, half of `x + |x| erf(|x| / sqrt 2)`.
+#[inline(always)]
+fn gelu(x: V) -> V {
+    let one = V::splat(1.0);
+    let size = x.max(V::zero().sub(x));
+    let u = size.mul(V::splat(core::f32::consts::FRAC_1_SQRT_2));
+    let mut p = V::splat(ERF[5]);
+    for a in ERF[..5].iter().rev() {
+        p = V::splat(*a).madd(p, u);
+    }
+    p = one.madd(p, u);
+    for _ in 0..4 {
+        p = p.mul(p);
+    }
+    // Far out `p` is past every float, and its inverse the zero it should be.
+    let erf = one.sub(one.div(p));
+    x.madd(size, erf).mul(V::splat(0.5))
+}
+
+/// `x * slope + 0.5`, held to 0..1.
+#[inline(always)]
+fn hard_sigmoid(x: V, slope: f32) -> V {
+    let y = V::splat(0.5).madd(x, V::splat(slope));
+    min(y.max(V::zero()), V::splat(1.0))
+}
+
 /// Applies an activation in place (nothing for none).
 ///
 /// # Safety
 /// `arena` holds the view.
 unsafe fn activate(arena: SyncPtr, v: &View, act: Act) {
-    if act == Act::None {
-        return;
-    }
-    let n = v.w * v.c;
     let (six, three, sixth) = (V::splat(6.0), V::splat(3.0), V::splat(1.0 / 6.0));
+    // SAFETY: the caller's contract.
+    unsafe {
+        match act {
+            Act::None => {}
+            Act::Relu => each(arena, v, |x| x.max(V::zero())),
+            Act::Relu6 => each(arena, v, |x| min(x.max(V::zero()), six)),
+            Act::HardSwish => each(arena, v, |x| {
+                x.mul(min(x.add(three).max(V::zero()), six)).mul(sixth)
+            }),
+            Act::Gelu => each(arena, v, gelu),
+            Act::HardSigmoid => each(arena, v, |x| hard_sigmoid(x, 1.0 / 6.0)),
+            Act::SteepSigmoid => each(arena, v, |x| hard_sigmoid(x, 0.2)),
+        }
+    }
+}
+
+/// `f` of every value, in place; the last few of a row go through it padded.
+///
+/// # Safety
+/// `arena` holds the view.
+#[inline(always)]
+unsafe fn each(arena: SyncPtr, v: &View, f: impl Fn(V) -> V) {
+    let n = v.w * v.c;
     for y in 0..v.h {
         // SAFETY: row y of the view is n floats.
         unsafe {
             let p = arena.get().add(v.at(y as isize, 0));
             let mut k = 0;
             while k + 4 <= n {
-                let x = V::load(p.add(k));
-                let r = match act {
-                    Act::Relu6 => min(x.max(V::zero()), six),
-                    Act::HardSwish => x.mul(min(x.add(three).max(V::zero()), six)).mul(sixth),
-                    Act::Relu | Act::None => x.max(V::zero()),
-                };
-                r.store(p.add(k));
+                f(V::load(p.add(k))).store(p.add(k));
                 k += 4;
             }
-            while k < n {
-                let x = *p.add(k);
-                *p.add(k) = match act {
-                    Act::Relu6 => x.clamp(0.0, 6.0),
-                    Act::HardSwish => x * (x + 3.0).clamp(0.0, 6.0) * (1.0 / 6.0),
-                    Act::Relu | Act::None => x.max(0.0),
-                };
-                k += 1;
+            if k < n {
+                let mut t = [0f32; 4];
+                core::ptr::copy_nonoverlapping(p.add(k), t.as_mut_ptr(), n - k);
+                f(V::load(t.as_ptr())).store(t.as_mut_ptr());
+                core::ptr::copy_nonoverlapping(t.as_ptr(), p.add(k), n - k);
+            }
+        }
+    }
+}
+
+/// Each pixel `by` times across and down.
+///
+/// # Safety
+/// `arena` holds the views, `o` `by` times `a`'s size.
+unsafe fn repeat(arena: SyncPtr, a: &View, o: &View, by: usize) {
+    for y in 0..o.h {
+        // SAFETY: pixel (y / by, x) of `a`; row y of `o`, or the row above it.
+        unsafe {
+            let to = arena.get().add(o.at(y as isize, 0));
+            if y % by != 0 {
+                let above = arena.get().add(o.at(y as isize - 1, 0));
+                core::ptr::copy_nonoverlapping(above, to, o.w * o.c);
+                continue;
+            }
+            for x in 0..a.w {
+                let from = arena.get().add(a.at((y / by) as isize, x as isize));
+                for k in 0..by {
+                    core::ptr::copy_nonoverlapping(from, to.add((x * by + k) * a.c), a.c);
+                }
+            }
+        }
+    }
+}
+
+/// The mean of each `h` x `w` pixels, windows side by side.
+///
+/// # Safety
+/// `arena` holds the views; `o` is `a` divided by `h` and `w`, rounded down.
+unsafe fn pool_mean(arena: SyncPtr, a: &View, o: &View, h: usize, w: usize) {
+    let part = 1.0 / (h * w) as f32;
+    for y in 0..o.h {
+        for x in 0..o.w {
+            for c in 0..a.c {
+                let mut sum = 0f32;
+                for k in 0..h * w {
+                    let (iy, ix) = (y * h + k / w, x * w + k % w);
+                    // SAFETY: inside the view.
+                    sum += unsafe { *arena.get().add(a.at(iy as isize, ix as isize) + c) };
+                }
+                // SAFETY: inside the view.
+                unsafe { *arena.get().add(o.at(y as isize, x as isize) + c) = sum * part };
+            }
+        }
+    }
+}
+
+/// The largest of each pixel and those right of it, below, and both.
+///
+/// # Safety
+/// `arena` holds the views, of one size.
+unsafe fn spread(arena: SyncPtr, a: &View, o: &View) {
+    for y in 0..a.h {
+        let y1 = (y + 1).min(a.h - 1);
+        for x in 0..a.w {
+            let x1 = (x + 1).min(a.w - 1);
+            for c in 0..a.c {
+                // SAFETY: inside the views.
+                unsafe {
+                    let at =
+                        |y: usize, x: usize| *arena.get().add(a.at(y as isize, x as isize) + c);
+                    let m = at(y, x).max(at(y, x1)).max(at(y1, x)).max(at(y1, x1));
+                    *arena.get().add(o.at(y as isize, x as isize) + c) = m;
+                }
             }
         }
     }
@@ -361,7 +500,7 @@ unsafe fn depthwise(arena: SyncPtr, a: &View, o: &View, win: crate::format::Wind
         *v = ((t / win.k) * a.row() + (t % win.k) * c) as isize;
     }
     for y in 0..o.h {
-        let iy = (y * win.stride) as isize - win.top as isize;
+        let iy = (y * win.down) as isize - win.top as isize;
         for x in 0..o.w {
             let ix = (x * win.stride) as isize - win.left as isize;
             // SAFETY: the window at (iy, ix) lies in the view and its border.
@@ -453,15 +592,26 @@ unsafe fn mul(arena: SyncPtr, a: &View, b: &View, o: &View) {
 /// # Safety
 /// `arena` holds the views; `o` is one pixel of `a`'s channels.
 unsafe fn mean(arena: SyncPtr, a: &View, o: &View) {
-    for c in 0..a.c {
-        let mut sum = 0f64;
+    // A few channels at a time, so each pass runs along the memory.
+    const N: usize = 16;
+    let mut c = 0;
+    while c < a.c {
+        let n = N.min(a.c - c);
+        let mut sum = [0f64; N];
         for y in 0..a.h {
             for x in 0..a.w {
                 // SAFETY: inside the view.
-                sum += unsafe { *arena.get().add(a.at(y as isize, x as isize) + c) } as f64;
+                let p = unsafe { arena.get().add(a.at(y as isize, x as isize) + c) };
+                for (k, s) in sum[..n].iter_mut().enumerate() {
+                    // SAFETY: as above, `c + k` being below `a.c`.
+                    *s += unsafe { *p.add(k) } as f64;
+                }
             }
         }
-        // SAFETY: inside the view.
-        unsafe { *arena.get().add(o.at(0, 0) + c) = (sum / (a.h * a.w) as f64) as f32 };
+        for (k, s) in sum[..n].iter().enumerate() {
+            // SAFETY: inside the view.
+            unsafe { *arena.get().add(o.at(0, 0) + c + k) = (s / (a.h * a.w) as f64) as f32 };
+        }
+        c += n;
     }
 }

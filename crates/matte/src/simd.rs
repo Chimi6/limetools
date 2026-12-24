@@ -58,6 +58,10 @@ mod imp {
         pub fn mul(self, o: V) -> V {
             V(f32x4_mul(self.0, o.0))
         }
+        #[inline(always)]
+        pub fn div(self, o: V) -> V {
+            V(f32x4_div(self.0, o.0))
+        }
         /// `self + a * b`, rounded twice.
         #[inline(always)]
         pub fn madd(self, a: V, b: V) -> V {
@@ -130,6 +134,11 @@ mod imp {
         pub fn mul(self, o: V) -> V {
             // SAFETY: SSE is baseline.
             V(unsafe { _mm_mul_ps(self.0, o.0) })
+        }
+        #[inline(always)]
+        pub fn div(self, o: V) -> V {
+            // SAFETY: SSE is baseline.
+            V(unsafe { _mm_div_ps(self.0, o.0) })
         }
         #[inline(always)]
         pub fn madd(self, a: V, b: V) -> V {
@@ -210,6 +219,10 @@ mod imp {
         #[inline(always)]
         pub fn mul(self, o: V) -> V {
             self.zip(o, |a, b| a * b)
+        }
+        #[inline(always)]
+        pub fn div(self, o: V) -> V {
+            self.zip(o, |a, b| a / b)
         }
         #[inline(always)]
         pub fn madd(self, a: V, b: V) -> V {

@@ -14,13 +14,14 @@
 //!
 //! Op `i` makes tensor `i + 1`, and reads only tensors `0..=i`, so a file
 //! cannot name a tensor that is not there yet. `act` is 0 none, 1 ReLU, 2
-//! ReLU6, 3 hard swish (`x * relu6(x + 3) / 6`). Words an op does not use
-//! are zero.
+//! ReLU6, 3 hard swish (`x * relu6(x + 3) / 6`), 4 GELU (the exact one), 5
+//! hard sigmoid (`x / 6 + 0.5` held to 0..1), 6 the steeper one (`x / 5 +
+//! 0.5`). Words an op does not use are zero.
 //!
 //! | kind | op | words |
 //! |--:|---|---|
-//! | 1 | convolution of `a` | p0 channels out, p1 kernel, p2 stride, p3 1 for "same" padding; weights `[out][in][k][k]` at `w`, bias `[out]` at `bias` |
-//! | 2 | depthwise convolution of `a` | p0 zero, p1 to p3 as above; weights `[channels][k][k]` |
+//! | 1 | convolution of `a` | p0 channels out, p1 kernel, p2 stride, p3 1 for "same" padding, 2 for `k / 2` zeros on every side; weights `[out][in][k][k]` at `w`, bias `[out]` at `bias` |
+//! | 2 | depthwise convolution of `a` | p0 zero, p1 to p3 as above, a stride of 3 being 2 down and 1 across; weights `[channels][k][k]` |
 //! | 3 | `a + b` | |
 //! | 4 | `a * b`, `b` of `a`'s size or 1 x 1 | |
 //! | 5 | mean of `a` over the picture | |
@@ -31,6 +32,9 @@
 //! | 10 | `a` with channels of zeros after its own | p0 channels out |
 //! | 11 | the largest of each 2 x 2, stride 2; even sizes only | |
 //! | 12 | transposed convolution of `a`, 2 x 2, stride 2 | p0 channels out; weights `[out][in][2][2]`, bias `[out]` |
+//! | 13 | each value of `a` repeated `p0` times across and down | p0 2 to 8 |
+//! | 14 | mean of each `p0` x `p1` (down, across), side by side; what is left over at the end is dropped | |
+//! | 15 | the largest of each 2 x 2, stride 1, "same" | |
 //!
 //! "Same" padding is TensorFlow's: `ceil(size / stride)` out, and of an odd
 //! padding the smaller half first.
@@ -52,13 +56,18 @@ pub enum Act {
     Relu,
     Relu6,
     HardSwish,
+    Gelu,
+    HardSigmoid,
+    SteepSigmoid,
 }
 
 /// Kernel, stride and the padding before the first row and column.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Window {
     pub k: usize,
+    /// Across; down too, unless `down` says otherwise.
     pub stride: usize,
+    pub down: usize,
     pub top: usize,
     pub left: usize,
 }
@@ -121,6 +130,21 @@ pub enum Op {
         w: usize,
         bias: usize,
     },
+    /// Each value `by` times across and down.
+    Repeat {
+        a: usize,
+        by: usize,
+    },
+    /// The mean of `h` x `w` values, windows side by side.
+    Pool {
+        a: usize,
+        h: usize,
+        w: usize,
+    },
+    /// The largest of a value and its neighbours right and below.
+    Spread {
+        a: usize,
+    },
 }
 
 impl Op {
@@ -135,6 +159,9 @@ impl Op {
             | Op::Prelu { a, .. }
             | Op::Widen { a }
             | Op::MaxPool { a }
+            | Op::Repeat { a, .. }
+            | Op::Pool { a, .. }
+            | Op::Spread { a }
             | Op::Double { a, .. } => ([a, 0], 1),
             Op::Add { a, b, .. } | Op::Mul { a, b, .. } | Op::Concat { a, b } => ([a, b], 2),
         }
@@ -148,7 +175,7 @@ pub const OP_WORDS: usize = 10;
 /// press network has 101 ops, sides of 512 and 1152 channels, and does 2.1
 /// thousand million multiply-adds.
 pub const MAX_OPS: usize = 1024;
-pub const MAX_SIDE: usize = 2048;
+pub const MAX_SIDE: usize = 4096;
 pub const MAX_CHANNELS: usize = 4096;
 pub const MAX_WORK: u64 = 60_000_000_000;
 pub const MAX_OUTPUTS: usize = 8;
@@ -168,6 +195,12 @@ impl<'a> Net<'a> {
     /// Reads and checks a file. Nothing larger than the op table is
     /// allocated here, and that only once the file is known to hold it.
     pub fn parse(data: &'a [u8]) -> Result<Net<'a>, Error> {
+        Net::sized(data, None)
+    }
+
+    /// The same network for a picture of another size, height then width.
+    /// Weights are the file's; only shapes change, and all are checked anew.
+    pub fn sized(data: &'a [u8], size: Option<(usize, usize)>) -> Result<Net<'a>, Error> {
         let bad = |what: &'static str| Error::BadModel(what);
         if data.len() < HEAD || &data[..8] != MAGIC {
             return Err(bad("not a limetools network (magic)"));
@@ -176,11 +209,8 @@ impl<'a> Net<'a> {
             let at = 8 + 4 * i;
             u32::from_le_bytes([data[at], data[at + 1], data[at + 2], data[at + 3]]) as usize
         };
-        let input = Shape {
-            h: word(0),
-            w: word(1),
-            c: word(2),
-        };
+        let (h, w) = size.unwrap_or((word(0), word(1)));
+        let input = Shape { h, w, c: word(2) };
         let (n, count, named) = (word(3), word(4), word(5));
         if n == 0 || n > MAX_OPS {
             return Err(bad("op count"));
@@ -195,7 +225,8 @@ impl<'a> Net<'a> {
         }
         let weights = &data[weights_at..];
         // Exponent bits all ones: infinity or not a number.
-        if weights.chunks_exact(2).any(|b| b[1] & 0x7c == 0x7c) {
+        // Looked at once, when the file is first read.
+        if size.is_none() && weights.chunks_exact(2).any(|b| b[1] & 0x7c == 0x7c) {
             return Err(bad("a weight is not a number"));
         }
         let fits = |s: Shape| {
@@ -222,36 +253,41 @@ impl<'a> Net<'a> {
                 1 => Act::Relu,
                 2 => Act::Relu6,
                 3 => Act::HardSwish,
+                4 => Act::Gelu,
+                5 => Act::HardSigmoid,
+                6 => Act::SteepSigmoid,
                 _ => return Err(bad("activation")),
             };
             // Every word the op has no use for must be zero.
             let unused = |ks: &[usize]| ks.iter().all(|&k| v(k) == 0);
             let window = || -> Result<(Window, usize, usize), Error> {
-                let (k, stride, same) = (v(4), v(5), v(6));
-                if !matches!(k, 1 | 2 | 3 | 5) || !(1..=2).contains(&stride) || same > 1 {
+                let (k, steps, pad) = (v(4), v(5), v(6));
+                let uneven = steps == 3 && kind == 2;
+                if !matches!(k, 1 | 2 | 3 | 5) || !(matches!(steps, 1 | 2) || uneven) || pad > 2 {
                     return Err(bad("kernel, stride or padding"));
                 }
-                let side = |n: usize| -> Option<(usize, usize)> {
-                    if same == 1 {
-                        let out = n.div_ceil(stride);
-                        Some((out, ((out - 1) * stride + k).saturating_sub(n) / 2))
-                    } else {
-                        Some((n.checked_sub(k)? / stride + 1, 0))
+                let (down, across) = if uneven { (2, 1) } else { (steps, steps) };
+                let side = |n: usize, stride: usize| -> Option<(usize, usize)> {
+                    match pad {
+                        1 => {
+                            let out = n.div_ceil(stride);
+                            Some((out, ((out - 1) * stride + k).saturating_sub(n) / 2))
+                        }
+                        2 => Some(((n + k / 2 * 2).checked_sub(k)? / stride + 1, k / 2)),
+                        _ => Some((n.checked_sub(k)? / stride + 1, 0)),
                     }
                 };
                 let small = bad("a picture smaller than its kernel");
-                let (h, top) = side(sa.h).ok_or(small)?;
-                let (w, left) = side(sa.w).ok_or(small)?;
-                Ok((
-                    Window {
-                        k,
-                        stride,
-                        top,
-                        left,
-                    },
-                    h,
-                    w,
-                ))
+                let (h, top) = side(sa.h, down).ok_or(small)?;
+                let (w, left) = side(sa.w, across).ok_or(small)?;
+                let win = Window {
+                    k,
+                    stride: across,
+                    down,
+                    top,
+                    left,
+                };
+                Ok((win, h, w))
             };
             // `len` values from `at`, all inside the file.
             let inside = |at: usize, len: u64| at as u64 + len <= count as u64;
@@ -360,6 +396,27 @@ impl<'a> Net<'a> {
                     let macs = (s.h * s.w) as u64 * sa.c as u64 * s.c as u64;
                     (Op::Double { a, act, w, bias }, s, macs)
                 }
+                13 if unused(&[2, 4, 5, 6, 7, 8, 9]) && (2..=8).contains(&v(3)) => {
+                    let s = Shape {
+                        h: sa.h * v(3),
+                        w: sa.w * v(3),
+                        c: sa.c,
+                    };
+                    (Op::Repeat { a, by: v(3) }, s, 0)
+                }
+                14 if unused(&[2, 5, 6, 7, 8, 9])
+                    && (1..=sa.h.min(8)).contains(&v(3))
+                    && (1..=sa.w.min(8)).contains(&v(4)) =>
+                {
+                    let (h, w) = (v(3), v(4));
+                    let s = Shape {
+                        h: sa.h / h,
+                        w: sa.w / w,
+                        c: sa.c,
+                    };
+                    (Op::Pool { a, h, w }, s, 0)
+                }
+                15 if unused(&[2, 3, 4, 5, 6, 7, 8, 9]) => (Op::Spread { a }, sa, 0),
                 _ => return Err(bad("unknown op, or a word it does not use")),
             };
             if !fits(shape) {

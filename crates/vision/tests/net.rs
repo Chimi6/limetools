@@ -39,8 +39,62 @@ fn every_op(rng: &mut Rng, h: usize, w: usize) -> Writer {
     f
 }
 
+/// The ops a reader of text adds: other strides, paddings and activations.
+fn text_ops(rng: &mut Rng, h: usize, w: usize) -> Writer {
+    let mut f = Writer::new(h, w, 4);
+    let c = 1 + rng.below(20);
+    let a = f.conv(rng, 0, 4, c, 3, 2, 2, 4);
+    let b = f.conv(rng, a, c, c, 2, 1, 1, 1);
+    let m = f.op([15, a, 0, 0, 0, 0, 0, 0, 0, 0]);
+    let s = f.op([3, b, m, 0, 0, 0, 0, 0, 0, 0]);
+    let d = f.conv(rng, s, c, 0, 3, 3, 2, 4);
+    let e = f.conv(rng, d, c, 0, 5, 1, 2, 5);
+    let t = f.conv(rng, e, c, 0, 3, 2, 2, 6);
+    let r = f.op([13, t, 0, 2 + rng.below(3) as u32, 0, 0, 0, 0, 0, 0]);
+    let p = f.op([14, r, 0, 1 + rng.below(3) as u32, 2, 0, 0, 0, 0, 0]);
+    f.outputs = vec![p, e, s];
+    f
+}
+
 #[test]
 fn agrees_with_the_reference() {
+    compare(every_op);
+}
+
+#[test]
+fn text_ops_agree_with_the_reference() {
+    compare(text_ops);
+}
+
+#[test]
+fn a_network_takes_another_size() {
+    let mut rng = Rng(11);
+    let file = text_ops(&mut rng, 24, 24).file();
+    let mut run = Runner::new(&Net::parse(&file).expect("a good file")).expect("room");
+    let mut got = Vec::new();
+    for (h, w) in [(48, 200), (24, 9), (31, 77), (48, 200)] {
+        let net = Net::sized(&file, Some((h, w))).expect("another size");
+        run.resize(&net).expect("room");
+        let input: Vec<f32> = (0..h * w * 4)
+            .map(|_| rng.below(256) as f32 / 255.0)
+            .collect();
+        run.run(&mut |y, to| to.copy_from_slice(&input[y * w * 4..][..w * 4]));
+        for (k, want) in reference(&net, &input).iter().enumerate() {
+            run.read(k, &mut got);
+            assert_eq!(got.len(), want.len());
+            for (g, r) in got.iter().zip(want) {
+                assert!(
+                    (*g as f64 - r).abs() / r.abs().max(1.0) < 2e-4,
+                    "{g} for {r}"
+                );
+            }
+        }
+    }
+    assert!(Net::sized(&file, Some((0, 5))).is_err());
+    assert!(Net::sized(&file, Some((5, 9999))).is_err());
+}
+
+fn compare(make: fn(&mut Rng, usize, usize) -> Writer) {
     let mut rng = Rng(7);
     let mut done = 0;
     for (h, w) in [
@@ -53,7 +107,7 @@ fn agrees_with_the_reference() {
         (32, 18),
     ] {
         for _ in 0..4 {
-            let file = every_op(&mut rng, h, w).file();
+            let file = make(&mut rng, h, w).file();
             let net = Net::parse(&file).expect("a good file");
             let Ok(mut run) = Runner::new(&net) else {
                 continue;
