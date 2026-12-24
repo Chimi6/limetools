@@ -7,6 +7,22 @@ cut from. Every change a user can see adds a line under Unreleased.
 
 ## [Unreleased]
 
+## [vision 0.3.0] - unreleased
+
+Printed text on a page, for LimeKit's Document Scanner. 194 KB (73 KB
+gzipped); budget 200,000. Everything of 0.2.0 as before, with the same
+answers.
+
+- `loadText`, `text`, `textStep`, `textLines`: the lines of a page in reading
+  order, each word with its place, and how sure the reader was of the page.
+  Latin letters. A page of A4 at 200 dots an inch takes 1.5 s, one thread.
+- `convert-text.mjs`, a new file of the release: PP-OCRv6 tiny (ONNX) to the
+  module's format, cut to Latin letters: 0.86 MB to find, 1.16 MB to read.
+- The format gains GELU, hard sigmoid, strides of 2 down and 1 across,
+  padding by half the kernel, repeating, mean over windows, and the largest of
+  neighbours; a network runs at any size (`Net::sized`, `Runner::resize`).
+  Files of 0.1.0 and 0.2.0 still load.
+
 ## [vision 0.2.0] - 2026-12-23
 
 People and faces in live video, for LimeKit's Photo Booth. 133 KB (54 KB

@@ -8,8 +8,9 @@
 //! - [`Person`]: the mask of the people in a picture, fast enough for video.
 //! - [`Faces`]: where faces are, near and far.
 //! - [`Mesh`]: 478 points on one face, and where to look for it next.
+//! - [`Text`]: the printed text on a page, word by word, in Latin letters.
 //!
-//! They find shapes. None of them can tell who somebody is.
+//! They find shapes and letters. None of them can tell who somebody is.
 //!
 //! ```no_run
 //! # fn main() -> Result<(), vision::Error> {
@@ -33,6 +34,7 @@ pub mod press;
 pub mod run;
 #[cfg(feature = "testkit")]
 pub mod testkit;
+pub mod text;
 
 pub use faces::{Face, Faces};
 pub use format::Net;
@@ -41,6 +43,7 @@ pub use mesh::Mesh;
 pub use person::Person;
 pub use press::Press;
 pub use run::Runner;
+pub use text::Text;
 
 /// Whether `rgba` is a picture of `w` x `h` pixels.
 pub(crate) fn check(rgba: &[u8], w: usize, h: usize) -> Result<(), Error> {

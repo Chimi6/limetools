@@ -21,6 +21,7 @@ mkdir -p target/vision
   echo "$wasm vision.wasm"
   echo "wasm/vision/vision.js vision.js"
   echo "wasm/vision/convert.mjs convert.mjs"
+  echo "wasm/vision/convert-text.mjs convert-text.mjs"
 } > target/vision/artifacts.txt
 if [ "$actual" -gt "$budget" ]; then
   echo "vision.wasm exceeds its size budget" >&2

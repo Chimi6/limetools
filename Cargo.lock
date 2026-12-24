@@ -95,7 +95,7 @@ dependencies = [
 
 [[package]]
 name = "limetools-vision"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "limetools-matte",
  "limetools-vision",
@@ -103,7 +103,7 @@ dependencies = [
 
 [[package]]
 name = "limetools-vision-wasm"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "limetools-vision",
 ]

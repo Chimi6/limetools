@@ -4,7 +4,7 @@
 //! - `buffer(len) -> ptr`: room for a file of `len` bytes, or 0 when there
 //!   is none; the next `load` takes it, and the room is given back.
 //! - `load(kind) -> code`: 0 press, 1 person, 2 faces near, 3 faces far, 4
-//!   face mesh. The network of that kind loaded before is gone, whether the new
+//!   face mesh, 5 the finder of text, 6 its reader (after 5). The network of that kind loaded before is gone, whether the new
 //!   file is taken or refused.
 //! - `pixels(len) -> ptr`: room for RGBA pixels, kept from frame to frame
 //!   and only ever made larger; 0 when there is none.
@@ -16,6 +16,13 @@
 //! - `mesh(w, h, cx, cy, side, turn)`: 5 floats (score, the next square) and
 //!   3 for each of 478 points.
 //!
+//! - `text(w, h) -> how many` pieces of text there are in the pixels;
+//!   `text_step(w, h) -> 1` for each read, 0 after the last; then
+//!   `text_lines(least)`: 2 floats (how sure, 1 when the page lies on its
+//!   side) and 8 for each word (its line, 1 when that stands apart, how sure,
+//!   middle x and y, width, height, turn), with the words in UTF-8, a line
+//!   feed after each, where a mask would be.
+//!
 //!   Each gives a code, below 0 for an error; bytes are at `mask_ptr()`,
 //!   `mask_len()` and floats at `floats_ptr()`, `floats_len()`, until the
 //!   next call.
@@ -23,7 +30,7 @@
 //! - `bytes()`: memory held. `version_ptr()`, `version_len()`.
 
 use std::cell::RefCell;
-use vision::{Error, Faces, Mesh, Person, Press, Square};
+use vision::{Error, Faces, Mesh, Person, Press, Square, Text};
 
 #[derive(Default)]
 struct State {
@@ -33,6 +40,8 @@ struct State {
     person: Option<Person>,
     faces: Faces,
     mesh: Option<Mesh>,
+    finder: Vec<u8>,
+    text: Option<Text>,
     mask: Vec<u8>,
     floats: Vec<f32>,
     message: String,
@@ -120,6 +129,15 @@ pub extern "C" fn load(kind: u32) -> i32 {
                 s.mesh = None;
                 s.mesh = Some(Mesh::new(&file)?);
             }
+            5 => {
+                s.text = None;
+                s.finder = file;
+            }
+            6 => {
+                s.text = None;
+                let finder = core::mem::take(&mut s.finder);
+                s.text = Some(Text::new(&finder, &file)?);
+            }
             _ => return Err(Error::BadModel("unknown kind")),
         }
         Ok(0)
@@ -180,6 +198,53 @@ pub extern "C" fn mesh(w: usize, h: usize, cx: f32, cy: f32, side: f32, turn: f3
 }
 
 #[unsafe(no_mangle)]
+pub extern "C" fn text(w: usize, h: usize) -> i32 {
+    with(|s| {
+        let t = s.text.as_mut().ok_or(NONE)?;
+        Ok(t.start(frame(&s.pixels, w, h)?, w, h)? as i32)
+    })
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn text_step(w: usize, h: usize) -> i32 {
+    with(|s| {
+        let t = s.text.as_mut().ok_or(NONE)?;
+        Ok(t.step(frame(&s.pixels, w, h)?, w, h)? as i32)
+    })
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn text_lines(least: f32) -> i32 {
+    with(|s| {
+        let t = s.text.as_ref().ok_or(NONE)?;
+        s.floats.clear();
+        s.mask.clear();
+        s.floats.extend([t.sure(), t.sideways() as u8 as f32]);
+        for (i, line) in t.finish(least).iter().enumerate() {
+            for w in &line.words {
+                let p = w.place;
+                let apart = line.apart as u8 as f32;
+                s.floats
+                    .extend([i as f32, apart, w.sure, p.cx, p.cy, p.w, p.h, p.turn]);
+                s.mask.extend_from_slice(w.text.as_bytes());
+                s.mask.push(b'\n');
+            }
+        }
+        Ok(0)
+    })
+}
+
+/// The reader's letters, for the converter's test: UTF-8 at `mask_ptr()`.
+#[unsafe(no_mangle)]
+pub extern "C" fn text_letters() -> i32 {
+    with(|s| {
+        s.mask.clear();
+        s.mask.extend_from_slice(vision::text::LETTERS.as_bytes());
+        Ok(0)
+    })
+}
+
+#[unsafe(no_mangle)]
 pub extern "C" fn mask_len() -> usize {
     STATE.with_borrow(|s| s.mask.len())
 }
@@ -216,6 +281,7 @@ pub extern "C" fn bytes() -> usize {
             + s.person.as_ref().map_or(0, Person::bytes)
             + s.faces.bytes()
             + s.mesh.as_ref().map_or(0, Mesh::bytes)
+            + s.text.as_ref().map_or(0, Text::bytes)
             + s.pixels.len()
             + s.mask.capacity()
             + 4 * s.floats.capacity()

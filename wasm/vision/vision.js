@@ -19,11 +19,16 @@
 //     const { points, score, next } = vision.mesh(imageData, face.square);
 //   }
 //
-// Networks come from convert.mjs, beside this file. Pixels are copied once a
+//   vision.loadText({ find, read });              // printed text on a page
+//   const pieces = vision.text(imageData);
+//   while (vision.textStep()) { /* one piece read: say how far it is */ }
+//   const { sure, lines } = vision.textLines();
+//
+// Networks come from convert.mjs (those for text from convert-text.mjs), beside this file. Pixels are copied once a
 // call into memory the module keeps; `null` instead of a picture means the
 // pixels of the call before, so several networks can look at one frame.
 
-const KIND = { press: 0, person: 1, near: 2, far: 3, mesh: 4 };
+const KIND = { press: 0, person: 1, near: 2, far: 3, mesh: 4, find: 5, read: 6 };
 const POINTS = 478;
 
 export class Vision {
@@ -47,7 +52,7 @@ export class Vision {
     this.#e = instance.exports;
   }
 
-  /** The module's version, e.g. "0.2.0". */
+  /** The module's version, e.g. "0.3.0". */
   get version() {
     return this.#text(this.#e.version_ptr(), this.#e.version_len());
   }
@@ -66,6 +71,12 @@ export class Vision {
   loadFaces({ near, far }) {
     if (near) this.#load(KIND.near, near);
     if (far) this.#load(KIND.far, far);
+  }
+
+  /** The two networks for printed text, both at once. */
+  loadText({ find, read }) {
+    this.#load(KIND.find, find);
+    this.#load(KIND.read, read);
   }
 
   /**
@@ -128,6 +139,49 @@ export class Vision {
     const points = into ?? new Float32Array(POINTS * 3);
     points.set(f.subarray(5));
     return { points, score: f[0], next: { x: f[1], y: f[2], side: f[3], turn: f[4] } };
+  }
+
+  /**
+   * Finds the printed text on a page (upright, about 1600 pixels or more on
+   * the long side) and gives how many pieces there are. Then `textStep` reads
+   * them one by one, and `textLines` gives what was read.
+   */
+  text(image) {
+    this.#pixels(image);
+    return this.#check(this.#e.text(this.#width, this.#height));
+  }
+
+  /** Reads the next piece; `false` when all are read. No other call on pictures may come between. */
+  textStep() {
+    return this.#check(this.#e.text_step(this.#width, this.#height)) === 1;
+  }
+
+  /**
+   * What was read, in reading order: `lines` of `words`, each with its `text`
+   * and its place in the picture's pixels: the middle `x`, `y`, `width`,
+   * `height`, and `turn` (radians, clockwise). `apart`: more room above that
+   * line than usual. `sure` (0..1) is for the whole page: about 0.98 on clear
+   * print, below 0.85 on what this reader cannot read, another script or
+   * handwriting too, for which it gives wrong letters all the same. Pieces less
+   * sure than `least` are left out. `sideways`: the page lies on its side.
+   */
+  textLines({ least = 0.75 } = {}) {
+    this.#check(this.#e.text_lines(least));
+    const f = this.#floats();
+    const words = new TextDecoder().decode(this.#mask()).split("\n");
+    const lines = [];
+    for (let i = 0; 2 + i * 8 < f.length; i++) {
+      const [line, apart, sure, x, y, width, height, turn] = f.subarray(2 + i * 8, 10 + i * 8);
+      if (line === lines.length) lines.push({ apart: apart === 1, words: [] });
+      lines[line].words.push({ text: words[i], sure, x, y, width, height, turn });
+    }
+    return { sure: f[0], sideways: f[1] === 1, lines };
+  }
+
+  /** The letters the reader knows, beside the space. */
+  get letters() {
+    this.#e.text_letters();
+    return new TextDecoder().decode(this.#mask());
   }
 
   #load(kind, file) {

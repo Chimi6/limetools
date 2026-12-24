@@ -1,6 +1,6 @@
 [package]
 name = "limetools-vision-wasm"
-version = "0.2.0"
+version = "0.3.0"
 description = "The vision module (press on a thing in a picture) as a dependency-free WebAssembly module"
 edition.workspace = true
 rust-version.workspace = true

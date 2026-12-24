@@ -2,11 +2,12 @@
 // written here as .tflite files with every operator the converter reads, are
 // converted, run and compared with arithmetic done by hand; damaged files
 // and wrong calls end in errors, and the module still works after them.
-// With VISION_NETWORKS=<folder of press, person, faces-near, faces-far and
-// mesh.ltnet> it also runs the real ones: pinned answers, times, and memory
+// With VISION_NETWORKS=<folder of press, person, faces-near, faces-far,
+// mesh, text-find and text-read.ltnet> it also runs the real ones: pinned answers, times, and memory
 // that stays the same from frame to frame.
 import { readFileSync } from "node:fs";
 import { convert } from "./convert.mjs";
+import { LETTERS, convertText } from "./convert-text.mjs";
 import { Vision } from "./vision.js";
 
 const wasm = readFileSync(process.argv[2] ?? new URL("../../target/wasm32-unknown-unknown/release/limetools_vision_wasm.wasm", import.meta.url));
@@ -161,6 +162,65 @@ check(Buffer.compare(Buffer.from(vision.press(0.75, 0.25).mask), Buffer.from(mas
 const version = readFileSync(new URL("./Cargo.toml", import.meta.url), "utf8").match(/^version = "(.*)"/m)[1];
 check(vision.version === version, `version ${vision.version}`);
 
+// Text: two miniature ONNX files. The finder calls dark places text; the
+// reader calls a column "A" where it is dark, and nothing where it is light,
+// through the patterns the converter joins.
+{
+  const v = (n) => { const b = []; let x = BigInt.asUintN(64, BigInt(n)); do { b.push(Number(x & 127n) | (x > 127n ? 128 : 0)); x >>= 7n; } while (x); return b; };
+  const part = (field, body) => [...v((field << 3) | 2), ...v(body.length), ...body];
+  const num = (field, n) => [...v(field << 3), ...v(n)];
+  const str = (t) => [...new TextEncoder().encode(t)];
+  const floats = (a) => [...new Uint8Array(Float32Array.from(a).buffer)];
+  const weightOf = (name, dims, a) => part(5, [...dims.flatMap((d) => num(1, d)), ...num(2, 1), ...part(8, str(name)), ...part(9, floats(a))]);
+  const attr = (name, value) => part(5, [...part(1, str(name)), ...(typeof value === "number" && Number.isInteger(value) ? num(3, value) : typeof value === "number" ? [...v((2 << 3) | 5), ...floats([value])] : value.flatMap((x) => num(8, x)))]);
+  const node = (op, ins, out, attrs = {}) => part(1, [...ins.flatMap((i) => part(1, str(i))), ...part(2, str(out)), ...part(4, str(op)), ...Object.entries(attrs).flatMap(([k, a]) => attr(k, a))]);
+  const onnx = (parts) => Uint8Array.from(part(7, [...parts.flat(), ...part(11, part(1, str("x")))]));
+  // The finder sees (p - mean) / deviation, about -2 for ink and 2 for paper.
+  const finder = (end = "Sigmoid") => onnx([weightOf("w", [1, 3, 3, 3], Array.from({ length: 27 }, (_, i) => (i % 9 === 4 ? -4 : 0))), weightOf("b", [1, 1, 1, 1], [-3]), node("Conv", ["x", "w"], "a", { pads: [1, 1, 1, 1], strides: [1, 1] }), node("Add", ["a", "b"], "c"), node(end, ["c"], "y")]);
+  // 0.35 comes out of the GELU for paper, 1.4 for ink, and about 0.8 for a
+  // column of a bar with paper above and below it.
+  const N = 6906;
+  const last = new Float32Array(2 * N);
+  const lastBias = new Float32Array(N).fill(-60);
+  lastBias[0] = 4; // nothing
+  const A = [...LETTERS].indexOf("A") + 1; // the first 316 places are the letters'
+  last[A] = 40;
+  lastBias[A] = -20;
+  const reader = () => onnx([
+    weightOf("w", [2, 3, 1, 1], [-0.5, 0, 0, 0, -0.5, 0]), weightOf("one", [2], [2, 2]), weightOf("nil", [2], [0.5, 0.5]), weightOf("m", [2], [-0.5, -0.5]), weightOf("v", [2], [4, 4]),
+    weightOf("root", [1], [Math.SQRT2]), weightOf("unit", [1], [1]), weightOf("half", [1], [0.5]), weightOf("l", [2, N], last), weightOf("lb", [N], lastBias),
+    node("Conv", ["x", "w"], "a", { strides: [1, 1] }), node("BatchNormalization", ["a", "one", "nil", "m", "v"], "a2", { epsilon: 1e-9 }), node("Identity", ["a2"], "a3"),
+    node("Div", ["a3", "root"], "g1"), node("Erf", ["g1"], "g2"), node("Add", ["g2", "unit"], "g3"), node("Mul", ["a3", "g3"], "g4"), node("Mul", ["g4", "half"], "g"),
+    node("AveragePool", ["g"], "p1", { kernel_shape: [8, 2], strides: [8, 2] }), node("AveragePool", ["p1"], "p2", { kernel_shape: [6, 4], strides: [6, 4] }),
+    node("Squeeze", ["p2"], "s1"), node("Transpose", ["s1"], "s2"), node("MatMul", ["s2", "l"], "m1"), node("Add", ["m1", "lb"], "m2"), node("Softmax", ["m2"], "y"),
+  ]);
+  check(vision.letters === LETTERS, "the converter's letters are not the module's");
+  const [find, read] = [convertText("find", finder()), convertText("read", reader())];
+  vision.loadText({ find, read });
+  // A line of two bars, and one more below.
+  const [w, h] = [640, 640];
+  const page = { width: w, height: h, data: new Uint8ClampedArray(w * h * 4).fill(255) };
+  const bar = (x, y, bw, bh, c) => { for (let j = y; j < y + bh; j++) for (let i = x; i < x + bw; i++) page.data.set([c, c, c], (j * w + i) * 4); };
+  bar(64, 96, 200, 30, 0);
+  bar(400, 96, 160, 30, 0);
+  bar(64, 300, 200, 30, 0);
+  check(vision.text(page) === 3, "three pieces");
+  let read3 = 0;
+  while (vision.textStep()) read3++;
+  const { sure, sideways, lines } = vision.textLines();
+  const [first] = lines[0]?.words ?? [];
+  check(read3 === 3 && lines.length === 2 && lines[0].words.length === 2 && lines[1].words.length === 1 && lines[1].apart && !sideways, `lines ${JSON.stringify(lines)}`);
+  check(first && first.text === "A" && Math.abs(first.x - 164) < 3 && Math.abs(first.y - 111) < 2 && Math.abs(first.width - 200) < 8 && first.turn === 0, `the first word ${JSON.stringify(first)}`);
+  check(sure > 0 && sure <= 1, `sure ${sure}`);
+  check(vision.text({ ...page, data: new Uint8ClampedArray(w * h * 4).fill(255) }) === 0 && !vision.textStep() && vision.textLines().lines.length === 0, "an empty page");
+  throws(() => vision.loadText({ find: read, read: find }), "the two the wrong way round");
+  throws(() => vision.text(page), "text without a network");
+  throws(() => convertText("find", finder("Tanh")), "an operator it does not know");
+  throws(() => convertText("read", finder()), "a finder as a reader");
+  throws(() => convertText("find", finder().slice(0, 60)), "a cut .onnx");
+  vision.loadText({ find, read });
+}
+
 const folder = process.env.VISION_NETWORKS;
 if (folder) {
   const file = (name) => new Uint8Array(readFileSync(`${folder}/${name}.ltnet`));
@@ -195,11 +255,25 @@ if (folder) {
   near(seen.nose[0], 322.283, 0.05, "nose across");
   near(seen.nose[1], 191.637, 0.05, "nose down");
   console.log(`press ${run(5, () => vision.press(0.5, 0.5))}; person ${run(40, () => vision.person(drawn))}; faces ${run(40, () => vision.faces(drawn))}; mesh ${run(40, () => vision.mesh(drawn, found.square))}`);
+  // Capital letters that are made of bars, twice on a page.
+  vision.loadText({ find: file("text-find"), read: file("text-read") });
+  const sheet = { width: 1200, height: 800, data: new Uint8ClampedArray(1200 * 800 * 4).fill(255) };
+  const BARS = { H: [[0, 0, 5, 40], [21, 0, 5, 40], [0, 17, 26, 5]], E: [[0, 0, 5, 40], [0, 0, 24, 5], [0, 17, 21, 5], [0, 35, 24, 5]], L: [[0, 0, 5, 40], [0, 35, 22, 5]], T: [[0, 0, 28, 5], [11, 0, 5, 40]], F: [[0, 0, 5, 40], [0, 0, 24, 5], [0, 17, 20, 5]], I: [[0, 0, 5, 40]] };
+  const print = (words, x0, y0) => { let at = x0; for (const c of words) { for (const [x, y, w, h] of BARS[c] ?? []) for (let j = 0; j < h; j++) for (let i = 0; i < w; i++) sheet.data.set([20, 20, 20], ((y0 + y + j) * 1200 + at + x + i) * 4); at += c === " " ? 20 : c === "I" ? 13 : 34; } };
+  print("THE TITLE", 200, 150);
+  print("LEFT HILL FIFTH", 200, 240);
+  const readAll = () => { vision.text(sheet); while (vision.textStep()); return vision.textLines(); };
+  const page = readAll();
+  check(page.lines.map((l) => l.words.map((w) => w.text).join(" ")).join("|") === "THE TITLE|LEFT HILL FIFTH", `printed letters: ${JSON.stringify(page)}`);
+  near(page.lines[1]?.words[1]?.x ?? 0, 409, 4, "the middle of HILL");
+  near(page.sure, 0.98, 0.03, "sure of printed letters");
+  console.log(`a page with two lines ${run(5, readAll)}`);
+  vision.picture(drawn);
   const held = vision.bytes;
   const into = new Float32Array(478 * 3);
   for (let i = 0; i < 100; i++) { vision.person(drawn, body); vision.faces(null); vision.mesh(null, m.next, into); }
   check(vision.bytes === held, `memory grew from ${held} to ${vision.bytes}`);
-  console.log(`${(held / 1e6).toFixed(0)} MB held for all five`);
+  console.log(`${(held / 1e6).toFixed(0)} MB held for all of them`);
 }
 if (failures.length) {
   console.error(failures.join("\n"));

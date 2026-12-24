@@ -152,8 +152,13 @@ fn cut_short_or_too_long_is_refused() {
 /// inside the limits.
 #[test]
 fn damaged_files_are_refused_or_harmless() {
+    damage(every_op);
+    damage(text_ops);
+}
+
+fn damage(make: fn(&mut Rng, usize, usize) -> Writer) {
     let mut rng = Rng(99);
-    let writer = every_op(&mut rng, 16, 16);
+    let writer = make(&mut rng, 16, 16);
     let good = writer.file();
     let words = HEAD / 4 + writer.ops.len() * OP_WORDS + writer.outputs.len();
     let try_it = |file: &[u8]| {
@@ -175,7 +180,12 @@ fn damaged_files_are_refused_or_harmless() {
             1,
             2,
             3,
+            4,
             5,
+            6,
+            13,
+            14,
+            15,
             16,
             17,
             255,
