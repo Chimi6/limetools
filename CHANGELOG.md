@@ -7,7 +7,7 @@ cut from. Every change a user can see adds a line under Unreleased.
 
 ## [Unreleased]
 
-## [vision 0.3.0] - unreleased
+## [vision 0.3.0] - 2026-12-24
 
 Printed text on a page, for LimeKit's Document Scanner. 194 KB (73 KB
 gzipped); budget 200,000. Everything of 0.2.0 as before, with the same
